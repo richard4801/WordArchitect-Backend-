@@ -883,6 +883,20 @@ shown back; `flagged` saves, with every FLAG listed in the result. The REST
 gated. Tool-schema change: already-connected MCP clients must remove and
 re-add the connector (LEARNINGS 2026-10-01).
 
+**Translation books** (a `translation_of` row in `book_links`, from = the
+translation, to = the original): `request_reviews` runs ONE reviewer,
+`translation_fidelity` (`src/skills/rubrics/translationFidelity.ts`), and skips
+the other nine, marked not-applicable with the reason. The six craft reviewers
+judge the plot's own pacing and characterization, which a translator may not
+change, so on a translation they could only block on the source (found live,
+ch 392 of the Spanish book, 1 Dec). The backend puts the source chapter (same
+`chapterNumber`, which is required; the original must have it saved) in the
+brief; for a fragment or scene the reviewer compares only the matching part.
+Criteria TF1–TF5 (nothing dropped, nothing added, events and speakers, names
+and glossary, intensity and register) can BLOCK on a major; TF6–TF7 (meaning
+nuance, formatting rulings) only FLAG. Same gate, same stored review, same
+`writerOverride` path as any other book.
+
 **What it can't stop, stated plainly**: anyone holding a briefId can submit
 a verdict, so a drafting session determined to cheat could submit one itself.
 The brief being server-built, the verbatim-quote check, the final-once rule

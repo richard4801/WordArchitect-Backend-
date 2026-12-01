@@ -16,6 +16,7 @@ import {
 } from "../src/services/skillReview.js";
 import { antiSlopSkill } from "../src/skills/rubrics/antiSlop.js";
 import { gatekeeperSkill } from "../src/skills/rubrics/gatekeeper.js";
+import { translationFidelitySkill } from "../src/skills/rubrics/translationFidelity.js";
 import { SKILLS, skillAppliesTo, intimacyGate } from "../src/skills/registry.js";
 import { verifySources } from "../src/services/skillReview.js";
 import { checkManuscriptFirst, extractNameCandidates } from "../src/services/manuscriptFirst.js";
@@ -236,10 +237,10 @@ await test("scan: catches stock phrases, ignores clean prose", () => {
 
 // --- all skills ---------------------------------------------------------------
 
-await test("nine skills registered; the stage table routes them", () => {
-  assert.equal(SKILLS.length, 9);
+await test("ten skills registered; the stage table routes them", () => {
+  assert.equal(SKILLS.length, 10);
   const at = (t: Parameters<typeof skillAppliesTo>[1], st: Parameters<typeof skillAppliesTo>[2] = null) => SKILLS.filter((s) => skillAppliesTo(s, t, st)).map((s) => s.key).sort();
-  assert.deepEqual(at("prose_fragment"), ["anti_slop", "erotic_heat", "gatekeeper"]);
+  assert.deepEqual(at("prose_fragment"), ["anti_slop", "erotic_heat", "gatekeeper", "translation_fidelity"]);
   assert.ok(at("beat_card").includes("werewolf_genre") && at("beat_card").includes("gatekeeper"));
   assert.deepEqual(at("planning_unit", "stage_1_summary"), ["anti_slop", "current_market", "werewolf_genre"]);
   for (const s of SKILLS) {
@@ -336,6 +337,73 @@ await test("gate: a sentence-opening name counts when the manuscript uses it as 
     { codex: async () => [], recentReads: async () => [], existsInManuscript: async (_b, n) => n !== "Samuel", usedAsNameInManuscript: async () => false }
   );
   assert.deepEqual(r2.notInManuscript, ["Samuel"]);
+});
+
+// --- translation books: fidelity reviewer only, with the source chapter ---------
+
+const SPANISH = "Puse el pastel sobre su rodilla y no retiré la mano.\n\nSe lo comió de todos modos, fulminándome con la mirada.";
+const ENGLISH_SOURCE = "I set the pie on her knee and didn't take my hand back.\n\nShe ate it anyway, glaring at me over the crust.";
+const translationDeps = (store: ReviewStore, source: string | null = ENGLISH_SOURCE) => ({
+  store,
+  pack: null,
+  rulings: "",
+  resolveRubric: builtIn,
+  translationSource: async () => ({ sourceBookId: "src-book", language: "es" }),
+  sourceChapter: async (bookId: string, ch: number) => (bookId === "src-book" && ch === 392 ? source : null),
+});
+
+await test("a translation book is reviewed by the fidelity skill alone, and the brief carries the source chapter", async () => {
+  const store = memoryStore();
+  const r = await requestReviews({ bookId: "es-book", userId: "u", text: SPANISH, targetType: "prose_chapter", chapterNumber: 392 }, translationDeps(store));
+  assert.deepEqual(r.launches.map((l) => l.skill), ["translation_fidelity"]);
+  const skipped = r.items.filter((i) => i.status === "not_applicable");
+  assert.equal(skipped.length, SKILLS.length - 1);
+  assert.ok(skipped.every((i) => /Translation book/.test(i.reason ?? "")));
+  const brief = await getReviewBrief(r.launches[0]!.briefId, { store });
+  assert.match(brief, /SOURCE CHAPTER/);
+  assert.match(brief, /glaring at me over the crust/);
+  assert.match(brief, /TF1/);
+  assert.match(brief, /Compare the whole translation/);
+});
+await test("a fragment of a translation is told to compare only the matching part", async () => {
+  const store = memoryStore();
+  const r = await requestReviews({ bookId: "es-book", userId: "u", text: SPANISH, targetType: "prose_scene", chapterNumber: 392 }, translationDeps(store));
+  assert.match(await getReviewBrief(r.launches[0]!.briefId, { store }), /only PART of this chapter/);
+});
+await test("a translation review needs a chapter number and a saved source chapter", async () => {
+  const store = memoryStore();
+  await assert.rejects(requestReviews({ bookId: "es-book", userId: "u", text: SPANISH, targetType: "prose_chapter" }, translationDeps(store)), /pass chapterNumber/);
+  await assert.rejects(requestReviews({ bookId: "es-book", userId: "u", text: SPANISH, targetType: "prose_chapter", chapterNumber: 392 }, translationDeps(store, null)), /no saved text in the source book/);
+});
+await test("an ordinary book never gets the fidelity skill", async () => {
+  const store = memoryStore();
+  const r = await requestReviews({ bookId: "b", userId: "u", text: TEXT, targetType: "prose_chapter", chapterNumber: 3 }, { store, pack: null, rulings: "", resolveRubric: builtIn, translationSource: async () => null });
+  assert.ok(!r.launches.some((l) => l.skill === "translation_fidelity"));
+  assert.ok(r.launches.some((l) => l.skill === "gatekeeper"));
+  assert.match(r.items.find((i) => i.skill === "translation_fidelity")?.reason ?? "", /Not a translation book/);
+});
+await test("fidelity: a dropped sentence blocks; a nuance slip only flags; a clean translation passes and saves", async () => {
+  const store = memoryStore();
+  const mk = async () => requestReviews({ bookId: "es-book", userId: "u", text: SPANISH, targetType: "prose_chapter", chapterNumber: 392 }, translationDeps(store));
+  const ans = (over: Record<string, { result: string; severity: string; evidence?: string }>) => ({
+    criteria: translationFidelitySkill.criteria.map((c) => ({ id: c.id, result: over[c.id]?.result ?? "met", severity: over[c.id]?.severity ?? "none", evidence: over[c.id]?.evidence ?? "", note: "n" })),
+    mustFix: Object.entries(over).filter(([, v]) => v.severity === "major").map(([id]) => ({ criterionId: id, problem: "p", fix: "f" })),
+    summary: "s",
+  });
+  const a = await mk();
+  await submitReviewVerdict({ briefId: a.launches[0]!.briefId, verdict: ans({ TF1: { result: "not_met", severity: "major", evidence: "Se lo comió de todos modos" } }) }, { store });
+  assert.equal((await store.getReview(a.review.id)).overall_status, "blocked");
+  await assert.rejects(checkReviewForAcceptance({ bookId: "es-book", text: SPANISH, skillReviewId: a.review.id }, { store }), SkillReviewGateError);
+
+  const b = await mk();
+  await submitReviewVerdict({ briefId: b.launches[0]!.briefId, verdict: ans({ TF6: { result: "not_met", severity: "major", evidence: "fulminándome con la mirada" } }) }, { store });
+  const flagged = await checkReviewForAcceptance({ bookId: "es-book", text: SPANISH, skillReviewId: b.review.id }, { store });
+  assert.equal(flagged.review.overall_status, "flagged");
+
+  const c = await mk();
+  await submitReviewVerdict({ briefId: c.launches[0]!.briefId, verdict: ans({}) }, { store });
+  const ok = await checkReviewForAcceptance({ bookId: "es-book", text: SPANISH, skillReviewId: c.review.id }, { store });
+  assert.equal(ok.review.overall_status, "passed");
 });
 
 console.log(`\n${passed} passed`);

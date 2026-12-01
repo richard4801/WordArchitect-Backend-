@@ -297,6 +297,7 @@ export type AgentRole =
   | "skill_fiction_fundamentals"
   | "skill_anti_slop"
   | "skill_current_market"
+  | "skill_translation_fidelity"
   | "skill_gatekeeper";
 
 export const VALID_AGENT_ROLES: AgentRole[] = [
@@ -318,6 +319,7 @@ export const VALID_AGENT_ROLES: AgentRole[] = [
   "skill_fiction_fundamentals",
   "skill_anti_slop",
   "skill_current_market",
+  "skill_translation_fidelity",
   "skill_gatekeeper",
 ];
 

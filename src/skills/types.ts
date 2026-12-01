@@ -15,6 +15,7 @@ export type SkillKey =
   | "fiction_fundamentals"
   | "anti_slop"
   | "current_market"
+  | "translation_fidelity"
   | "gatekeeper";
 
 // beat_card: a chapter card (the MOMENT pattern in the author's process),

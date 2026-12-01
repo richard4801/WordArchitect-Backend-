@@ -341,3 +341,17 @@ author approves the card.
 **Rule:** before reusing a hash or normalizer for a new "is this the same
 thing" check, decide what differences that check should forgive, and test a
 case that differs only in those.
+
+## 2026-12-01 — A review gate built for original prose blocks a translation on the source's own plot
+
+The save gate (`save_manuscript_scene` needs a review of the exact text) ran
+the full craft panel on every book. On the Spanish translation book the
+Gatekeeper blocked chapter 392 on "she yields too fast", which is exactly how
+the English source is written, and the translating session (correctly) would
+not invent a `writerOverride` reason or add scenes against its 100% fidelity
+rule; nothing saved after four review rounds. Lesson: a gate's reviewers must
+match what the work is allowed to change. A translation owes fidelity, not
+craft. Fixed by routing any book with a `translation_of` link to a single
+fidelity reviewer that is handed the source chapter. When adding a new gate or
+reviewer, ask which kinds of book it will meet (original, translation, sequel)
+and whether its rubric can fault something the author of that book cannot fix.

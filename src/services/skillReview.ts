@@ -365,6 +365,44 @@ export interface RequestReviewsDeps {
   // The author's rulings, formatted; fetched from book_rulings when omitted.
   rulings?: string;
   resolveRubric?: (skill: SkillDefinition, bookId: string, stage: RealPlanningStage | "prose") => Promise<{ rubric: string; source: "built_in" | "agent_prompts"; version?: number }>;
+  // Translation books: the book this one translates, or null. Defaults to the
+  // book_links lookup; injectable so tests need no database.
+  translationSource?: (bookId: string) => Promise<TranslationSource | null>;
+  // Text of a chapter of the source book (defaults to chapterPlainText).
+  sourceChapter?: ChapterTextFetcher;
+}
+
+export interface TranslationSource {
+  sourceBookId: string;
+  language: string | null;
+}
+
+// A book linked `translation_of` another (book_links, from = the translation,
+// to = the original) is a translation book. It is judged on fidelity to the
+// source chapter, not on the craft of a plot it is forbidden to change.
+export async function findTranslationSource(bookId: string): Promise<TranslationSource | null> {
+  const { data, error } = await getSupabaseClient()
+    .from("book_links")
+    .select("to_book_id, language")
+    .eq("from_book_id", bookId)
+    .eq("link_type", "translation_of")
+    .maybeSingle();
+  if (error) throw new Error(`Failed to look up translation link: ${error.message}`);
+  return data ? { sourceBookId: data.to_book_id as string, language: (data.language as string | null) ?? null } : null;
+}
+
+const TRANSLATION_PROSE_TARGETS: ReviewTargetType[] = ["prose_fragment", "prose_scene", "prose_chapter"];
+
+function buildSourceContext(source: TranslationSource, chapterNumber: number, sourceText: string, partial: boolean): string {
+  return [
+    `# SOURCE CHAPTER — the original this text translates (source book ${source.sourceBookId}, chapter ${chapterNumber}${source.language ? `; the translation is in ${source.language}` : ""})`,
+    partial
+      ? "The text under review is only PART of this chapter. Compare it with the matching part of the source; source content outside the reviewed text is not missing."
+      : "Compare the whole translation with this whole source chapter.",
+    "<source>",
+    sourceText,
+    "</source>",
+  ].join("\n");
 }
 
 async function resolveRubricDefault(skill: SkillDefinition, bookId: string, stage: RealPlanningStage | "prose") {
@@ -413,10 +451,41 @@ export async function requestReviews(params: RequestReviewsParams, deps: Request
       : null;
   const slopScan = scanForSlop(text);
 
+  // Translation books get the fidelity reviewer only, with the source chapter.
+  let translation: TranslationSource | null = null;
+  let extraContext = params.extraContext;
+  if (TRANSLATION_PROSE_TARGETS.includes(params.targetType)) {
+    // With an injected store (tests) there is no database to ask, so the
+    // default is "not a translation" unless the test supplies a source.
+    const lookup = deps.translationSource ?? (deps.store ? async () => null : findTranslationSource);
+    translation = await lookup(params.bookId);
+    if (translation) {
+      if (!chapterNumber) throw new Error("This book is a translation (translation_of link): pass chapterNumber so the reviewer can be given the source chapter.");
+      const sourceText = await (deps.sourceChapter ?? chapterPlainText)(translation.sourceBookId, chapterNumber);
+      if (!sourceText?.trim()) {
+        throw new Error(`Cannot review this translation: chapter ${chapterNumber} has no saved text in the source book (${translation.sourceBookId}).`);
+      }
+      extraContext = [extraContext, buildSourceContext(translation, chapterNumber, sourceText, params.targetType !== "prose_chapter")].filter(Boolean).join("\n\n");
+    }
+  }
+
   const newItems: NewItem[] = [];
   for (const skill of SKILLS) {
     if (params.onlySkills && !params.onlySkills.includes(skill.key)) continue;
     const base = { skill: skill.key, review_id: "" };
+    if (skill.key === "translation_fidelity" && !translation) {
+      newItems.push({ ...base, status: "not_applicable", brief: emptyBrief(skill), reason: "Not a translation book (no translation_of link)." });
+      continue;
+    }
+    if (translation && skill.key !== "translation_fidelity") {
+      newItems.push({
+        ...base,
+        status: "not_applicable",
+        brief: emptyBrief(skill),
+        reason: "Translation book: only fidelity to the source chapter is reviewed. Craft is the source's, and a translator may not change it.",
+      });
+      continue;
+    }
     if (!skillAppliesTo(skill, params.targetType, stage)) {
       newItems.push({ ...base, status: "not_applicable", brief: emptyBrief(skill), reason: `Does not apply to ${params.targetType}${stage ? ` at ${stage}` : ""}.` });
       continue;
@@ -455,7 +524,7 @@ export async function requestReviews(params: RequestReviewsParams, deps: Request
     results: [],
     cost_usd: 0,
     reviewed_text: text,
-    context_pack: { ...(pack ?? {}), extraContext: params.extraContext ?? null },
+    context_pack: { ...(pack ?? {}), extraContext: extraContext ?? null },
   });
   const items = await store.insertItems(newItems.map((i) => ({ ...i, review_id: review.id })));
   const launches = items

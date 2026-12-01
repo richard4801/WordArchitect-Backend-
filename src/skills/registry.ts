@@ -8,6 +8,7 @@ import { serialPlottingSkill } from "./rubrics/serialPlotting.js";
 import { secretsRevealsSkill } from "./rubrics/secretsReveals.js";
 import { fictionFundamentalsSkill } from "./rubrics/fictionFundamentals.js";
 import { currentMarketSkill } from "./rubrics/currentMarket.js";
+import { translationFidelitySkill } from "./rubrics/translationFidelity.js";
 import type { ReviewTargetType, SkillDefinition, SkillKey } from "./types.js";
 
 // Skill 03 runs only on intimate text. A cheap keyword gate, not a model
@@ -35,6 +36,7 @@ export const SKILLS: SkillDefinition[] = [
   secretsRevealsSkill,
   fictionFundamentalsSkill,
   currentMarketSkill,
+  translationFidelitySkill,
 ].sort((a, b) => a.priority - b.priority);
 
 export function getSkill(key: SkillKey): SkillDefinition | undefined {
