@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { getSupabaseClient } from "../lib/supabaseClient.js";
 import { generateHanamiProse } from "../services/llm.js";
 import { buildSystemPrompt } from "../routes/generateProse.js";
-import { assembleContextPayload, buildVoiceSection } from "../services/rag.js";
+import { assembleContextPayload, buildVoiceSection, resolveStyleSection } from "../services/rag.js";
 import { saveManuscriptScene } from "../services/manuscriptSceneSave.js";
 import { editManuscriptChapterContent, ManuscriptChapterNotFoundError } from "../routes/manuscriptChapters.js";
 import { listCollaborationLearnings, addCollaborationLearning } from "../routes/collaborationLearnings.js";
@@ -22,6 +22,8 @@ import {
 } from "../services/sceneDraftSessions.js";
 import { diffDrafts } from "../lib/textDiff.js";
 import { PrecheckError } from "../services/skillReview.js";
+import { startProjectSetup, answerProjectSetup, getProjectSetup, ProjectSetupError } from "../services/projectSetup.js";
+import { getBookStyleGuide } from "../services/bookStyle.js";
 import { CRAFT_SKILL_KEYS, renderGuide, recordGuideLoad, craftSkillsRefusal, requiredGuides } from "../skills/guides.js";
 import { SKILLS, getSkill } from "../skills/registry.js";
 import type { SkillKey } from "../skills/types.js";
@@ -821,6 +823,112 @@ export function registerWordArchitectTools(server: McpServer): void {
   );
 
   server.registerTool(
+    "start_project_setup",
+    {
+      title: "Start New Project Setup",
+      description:
+        "Use when the author starts a NEW book/project. Sets the project up by asking the author questions ONE AT A TIME: the backend gives you only the current question, and the next one only after you record the author's answer with answer_project_setup. Never list or preview questions, never ask several at once. The book is created when the title is answered; POV and tense switch on the narration check; hard limits become story rulings; chapter length becomes a ruling. Once the author has described the story, you agree a writing style for the project with them, one decision at a time, using the craft guides the premise calls for; it is saved to the book and used by Hanami and the reviewers in place of the author's personal Writing Voice for this book. If an unfinished setup exists, this resumes it. Setup ends with the book ready: do not start planning; suggest the Planning Engine only if the author seems to have nothing to go on.",
+      inputSchema: { userId: z.string().describe("The writer's user ID") },
+    },
+    async ({ userId }) => {
+      try {
+        const { prompt } = await startProjectSetup(userId);
+        return textResult(prompt);
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
+    "answer_project_setup",
+    {
+      title: "Record a Project Setup Answer",
+      description:
+        "Records the author's answer to the CURRENT project-setup question and returns the next one (or says setup is complete). answer is the author's own words, quoted exactly; values is what you extracted from them, in the shape the question asked for. For a style decision, values.decision is the decision exactly as the author agreed it, written as an instruction. Only call after the author has actually answered in this conversation.",
+      inputSchema: {
+        setupId: z.string().describe("The setup id from start_project_setup"),
+        answer: z.string().describe("The author's answer, in their own words, quoted exactly"),
+        values: z.record(z.string(), z.unknown()).optional().describe("What you extracted from the answer, in the shape the question named"),
+        skip: z.boolean().optional().describe("Only for a question marked skippable, when the author chose to skip it"),
+      },
+    },
+    async ({ setupId, answer, values, skip }) => {
+      try {
+        const r = await answerProjectSetup({ setupId, answer, values, skip });
+        return textResult([`Recorded. ${r.applied}`, "", r.prompt].join("\n"));
+      } catch (err) {
+        if (err instanceof ProjectSetupError) return errorResult(err.message);
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
+    "get_project_setup",
+    {
+      title: "Get Project Setup",
+      description:
+        "Where a project setup stands and the one question to ask now. Pass setupId, or userId to find the writer's unfinished setup. Use when resuming in a new conversation.",
+      inputSchema: {
+        setupId: z.string().optional(),
+        userId: z.string().optional(),
+      },
+    },
+    async ({ setupId, userId }) => {
+      try {
+        const r = await getProjectSetup({ setupId, userId });
+        if (!r) return textResult("No project setup found (none unfinished for this writer).");
+        const answered = r.setup.answers.map((a) => `- ${a.stepId}: "${a.authorWords}"${a.skipped ? " (skipped)" : ""}`).join("\n");
+        return textResult([`Status: ${r.setup.status}.`, answered ? `Answered so far:\n${answered}` : "", "", r.prompt].filter(Boolean).join("\n"));
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
+    "get_project_style",
+    {
+      title: "Get Project Style",
+      description: "This book's agreed writing style (from project setup), exactly as Hanami and the reviewers receive it. Empty if the book has none (then the writer's personal Writing Voice applies).",
+      inputSchema: { bookId: z.string() },
+    },
+    async ({ bookId }) => {
+      try {
+        const style = await getBookStyleGuide(bookId);
+        return textResult(style ?? "This book has no agreed style; the writer's personal Writing Voice applies.");
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
+    "update_project_style",
+    {
+      title: "Update Project Style",
+      description:
+        "Replaces this book's agreed writing style. Only when the author asked for a change in this conversation: read the current style (get_project_style), make the change they agreed, and send the COMPLETE new style. authorWords is their instruction, quoted.",
+      inputSchema: {
+        bookId: z.string(),
+        styleGuide: z.string().describe("The complete new style text"),
+        authorWords: z.string().describe("The author's instruction for this change, quoted exactly"),
+      },
+    },
+    async ({ bookId, styleGuide, authorWords }) => {
+      try {
+        if (!authorWords.trim()) return errorResult("authorWords is required: the author's instruction, quoted.");
+        const { error } = await getSupabaseClient().from("books").update({ style_guide: styleGuide.trim() || null, updated_at: new Date().toISOString() }).eq("id", bookId);
+        if (error) return errorResult(`Failed to save the style: ${error.message}`);
+        return textResult(`Saved the book's style ("${authorWords.trim()}"). Hanami and the reviewers use it from the next call.`);
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
     "list_craft_skills",
     {
       title: "List Craft Skills",
@@ -1007,8 +1115,9 @@ export function registerWordArchitectTools(server: McpServer): void {
             throw err;
           }
         }
-        const voiceProfile = await getWritingVoiceProfile(userId);
-        const voiceSection = buildVoiceSection(voiceProfile?.style_profile ?? null);
+        // The book's agreed style when it has one (it replaces the writer's
+        // Writing Voice for this book), else the Writing Voice.
+        const voiceSection = (await resolveStyleSection(userId, bookId)).section;
         const effectiveContext = voiceSection ? [voiceSection, compiledContext].join("\n\n---\n\n") : compiledContext;
 
         // The book's narration switch, if configured: standard wording goes

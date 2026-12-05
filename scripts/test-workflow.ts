@@ -17,6 +17,9 @@ import { renderInstructions, renderProcessMarkdown, SKILL_FILES } from "../src/p
 import type { ReviewItemRow, SkillReviewRow } from "../src/skills/types.js";
 import { requiredGuides, craftSkillsRefusal, renderGuide, CRAFT_SKILL_KEYS } from "../src/skills/guides.js";
 import { SKILLS } from "../src/skills/registry.js";
+import { startProjectSetup, answerProjectSetup, ProjectSetupError, SETUP_STEPS, type SetupStore, type ProjectSetupRow, type ProjectProfile } from "../src/services/projectSetup.js";
+import { chooseStyleSection } from "../src/services/rag.js";
+import { runPrecheck } from "../src/skills/precheck.js";
 
 let passed = 0;
 async function test(name: string, fn: () => Promise<void> | void) {
@@ -277,6 +280,105 @@ async function main() {
     assert.match(g, /writing guide/);
     assert.match(g, /Check before you send prompts/);
     assert.doesNotMatch(g.split("## Check before")[1]!, /\bn_a\b/);
+  });
+
+  // ---------------- new project setup ----------------
+  function setupStore() {
+    const setups = new Map<string, ProjectSetupRow>();
+    const books = new Map<string, Record<string, unknown>>();
+    const rulings: { bookId: string; ruling: string; category: string }[] = [];
+    let n = 0;
+    const store: SetupStore = {
+      async insertSetup(row) { const r = { id: `setup-${++n}`, user_id: row.user_id, book_id: null, step_index: 0, answers: [], status: "active" as const, created_at: "", updated_at: "" }; setups.set(r.id, r); return r; },
+      async getSetup(id) { return setups.get(id) ?? null; },
+      async latestActive(userId) { return [...setups.values()].find((x) => x.user_id === userId && x.status === "active") ?? null; },
+      async updateSetup(id, patch) { const r = { ...setups.get(id)!, ...patch }; setups.set(id, r); return r; },
+      async createBook(row) { const id = `book-${++n}`; books.set(id, { ...row, project_profile: {} }); return { id }; },
+      async updateBook(id, patch) { books.set(id, { ...books.get(id)!, ...patch }); },
+      async getProfile(id) { return (books.get(id)?.project_profile ?? {}) as ProjectProfile; },
+      async addRuling(bookId, ruling, category) { rulings.push({ bookId, ruling, category }); },
+    };
+    return { store, books, rulings };
+  }
+
+  await test("Setup: one question at a time; each answer is applied; style replaces the Voice", async () => {
+    const { store, books, rulings } = setupStore();
+    const noGate = async () => null;
+    const start = await startProjectSetup("u1", { store });
+    assert.match(start.prompt, /working title/);
+    assert.doesNotMatch(start.prompt, /premise|genre|tense/i, "only the current question is revealed");
+    const id = start.setup.id;
+    const say = (answer: string, values: Record<string, unknown>, skip?: boolean) => answerProjectSetup({ setupId: id, answer, values, skip }, { store, craftGate: noGate });
+
+    let r = await say("Call it Bitter Moon", { title: "Bitter Moon" });
+    const bookId = r.setup.book_id!;
+    assert.equal(books.get(bookId)!.title, "Bitter Moon");
+    assert.match(r.prompt, /what the story is about/);
+    r = await say("A cursed luna...", { premise: "A cursed luna hunts the alpha who rejected her." });
+    r = await say("Werewolf romance, rejected mate", { genre: "Paranormal romance", subgenres: ["werewolf", "rejected mate"] });
+    await assert.rejects(say("Second person", { pov: "second" }), ProjectSetupError);
+    r = await say("First person, just her", { pov: "First Person", povCharacters: ["Isla"] });
+    assert.equal(books.get(bookId)!.pov, "first");
+    r = await say("Past", { tense: "past tense" });
+    assert.equal(books.get(bookId)!.tense, "past");
+    r = await say("Fully explicit", { heat: "explicit" });
+    r = await say("Dark and tense", { tone: "dark, tense" });
+    r = await say("GoodNovel, 1,000 to 1,500 words", { platform: "GoodNovel", minWords: 1000, maxWords: 1500 });
+    assert.ok(rulings.some((x) => x.ruling === "Chapters of about 1000 to 1500 words; splits are welcome." && x.category === "house_rule"));
+    r = await say("No limits", { limits: [] }, true);
+    // Style decisions, one at a time; the sex-scene step appears because heat is explicit.
+    const styleIds: string[] = [];
+    while (!r.done && !/Final style check/.test(r.prompt)) {
+      const stepId = SETUP_STEPS[r.setup.step_index]!.id;
+      styleIds.push(stepId);
+      r = await say("Yes, that", { decision: `Decision for ${stepId}.` });
+    }
+    assert.ok(styleIds.includes("style_sex"));
+    assert.match(r.prompt, /Narration: Decision for style_narration\./);
+    r = await say("Looks right", {});
+    assert.ok(r.done);
+    assert.match(String(books.get(bookId)!.style_guide), /Sex scenes: Decision for style_sex\./);
+    assert.doesNotMatch(r.prompt, /start_planning|create_planning_run/);
+    assert.match(r.prompt, /Don't start planning on your own/);
+  });
+
+  await test("Setup: no sex-scene style step for a closed-door book; required steps can't be skipped", async () => {
+    const { store } = setupStore();
+    const { setup } = await startProjectSetup("u2", { store });
+    const say = (values: Record<string, unknown>, skip?: boolean) => answerProjectSetup({ setupId: setup.id, answer: "x", values, skip }, { store, craftGate: async () => null });
+    await assert.rejects(say({}, true), /can't be skipped/);
+    let r = await say({ title: "T" });
+    for (const v of [{ premise: "p" }, { genre: "g" }, { pov: "third" }, { tense: "present" }, { heat: "closed-door" }, { tone: "light" }, { platform: "x" }]) r = await say(v);
+    r = await say({}, true);
+    const ids: string[] = [];
+    while (!/Final style check/.test(r.prompt)) { ids.push(SETUP_STEPS[r.setup.step_index]!.id); r = await say({ decision: "d" }); }
+    assert.ok(!ids.includes("style_sex"));
+  });
+
+  await test("Setup: a style decision is refused until the craft guides are loaded; starting again resumes", async () => {
+    const { store } = setupStore();
+    const { setup } = await startProjectSetup("u3", { store });
+    const gate = async () => "Recording a style decision refused: load smut";
+    let r = await answerProjectSetup({ setupId: setup.id, answer: "T", values: { title: "T" } }, { store });
+    for (const v of [{ premise: "p" }, { genre: "g" }, { pov: "first" }, { tense: "past" }, { heat: "none" }, { tone: "t" }, { platform: "x" }]) r = await answerProjectSetup({ setupId: setup.id, answer: "x", values: v }, { store });
+    r = await answerProjectSetup({ setupId: setup.id, answer: "none", values: {}, skip: true }, { store });
+    await assert.rejects(answerProjectSetup({ setupId: setup.id, answer: "ok", values: { decision: "d" } }, { store, craftGate: gate }), /load smut/);
+    const again = await startProjectSetup("u3", { store });
+    assert.equal(again.setup.id, setup.id);
+    assert.match(again.prompt, /resuming/);
+  });
+
+  await test("Style: the book's style replaces the Writing Voice; without one the Voice applies", () => {
+    assert.equal(chooseStyleSection("Short sentences.", "Long lush prose.").source, "book");
+    assert.match(chooseStyleSection("Short sentences.", "Long lush prose.").section, /This Book's Style[\s\S]*Short sentences/);
+    assert.equal(chooseStyleSection(null, "Long lush prose.").source, "voice");
+    assert.equal(chooseStyleSection(null, null).source, "none");
+  });
+
+  await test("Pre-check: chapter length comes from the book's own ruling", () => {
+    const ok = "Isla\n\n" + "word ".repeat(1100) + "\n\n* * *";
+    assert.deepEqual(runPrecheck(ok, "prose_chapter", ["Chapters of about 1000 to 1500 words; splits are welcome."]), []);
+    assert.equal(runPrecheck("Isla\n\nshort\n\n* * *", "prose_chapter", ["Chapters of about 1000 to 1500 words; splits are welcome."])[0]?.check, "length");
   });
 
   console.log(`\n${passed} passed`);

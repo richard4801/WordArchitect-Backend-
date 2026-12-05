@@ -49,6 +49,10 @@ function buildBookPayload(
     if (body.pov !== null && typeof body.pov !== "string") return { payload, error: "pov must be a string." };
     payload.pov = body.pov;
   }
+  if (body.styleGuide !== undefined) {
+    if (body.styleGuide !== null && typeof body.styleGuide !== "string") return { payload, error: "styleGuide must be a string." };
+    payload.style_guide = body.styleGuide;
+  }
   if (body.tense !== undefined) {
     if (body.tense !== null && typeof body.tense !== "string") return { payload, error: "tense must be a string." };
     payload.tense = body.tense;

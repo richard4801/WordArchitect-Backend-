@@ -390,3 +390,18 @@ had only ever checked Hanami's output, never what was actually saved.
 manuscript, on every write path, not at the point where one producer (Hanami)
 creates text; and verify a guarantee by scanning what was actually stored,
 not by reading the code that is supposed to enforce it.
+
+## 2026-12-05 — "Ask one at a time" holds only if the server, not the prompt, owns the questions
+
+The author asked for new-project setup to ask its questions "one after the
+other", not as a barraging list. A prompt instruction ("ask one question at a
+time") is the kind of rule a live session drifts from (see 2026-10-20 on
+optional parameters). Built instead so the backend holds the ordered list and
+hands Claude only the current question; the next exists for Claude only after
+the answer is recorded. Also found while building it: the MCP surface had no
+way to create a book at all, so "Claude sets up a new project" was impossible
+until setup created the book itself.
+
+**Rule:** when the author asks for a conversational behaviour (ordering,
+pacing, one-at-a-time), enforce it with what the server reveals and accepts,
+not with wording in a tool description.

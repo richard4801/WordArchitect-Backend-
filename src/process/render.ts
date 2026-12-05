@@ -10,6 +10,7 @@ import {
   SAVING_RULES,
   CORRECTIONS,
   LIMITS,
+  NEW_PROJECT_RULES,
 } from "./drafting.js";
 import { SKILLS } from "../skills/registry.js";
 
@@ -27,7 +28,8 @@ Non-negotiable:
 - Nothing goes to Hanami until the author has seen the exact prompts and said Go; record it with record_prompt_approval (their words, quoted) and pass approvalId to generate_prose_direct. One beat per call.
 - Before you build a card or write prompts, load the craft skills the work calls for (get_craft_skill; list_craft_skills tells you which) and write by them. The drafting tools refuse until they're loaded.
 - Reviews are run by subagents you launch, never by you. By default request_reviews runs only the gatekeeper; add a craft reviewer only when the author names it. Spawn one subagent per launch prompt and do not edit what they are given. After fixes, re-check with previousReviewId (only changed paragraphs). Saving needs a review of the exact final text; a block is released only by the author's words, quoted.
-- The book's rulings (list_book_rulings) outrank every craft rule. Report every change you make to Hanami's text.`;
+- The book's rulings (list_book_rulings) outrank every craft rule. Report every change you make to Hanami's text.
+- A new book starts with start_project_setup: one question at a time, never a list; it ends with the book ready, not with planning.`;
 }
 
 export function renderProcessMarkdown(): string {
@@ -49,13 +51,17 @@ Served by the WordArchitect backend from one source (\`src/process/drafting.ts\`
 | --- | --- |
 ${roles}
 
-## 2. The standing workflow
+## 2. Starting a new book
+
+${bullets(NEW_PROJECT_RULES)}
+
+## 3. The standing workflow (every chapter)
 
 \`get_chapter_workflow { bookId, chapterNumber }\` shows which of these steps are done for a chapter, what the author approved and in what words, every Hanami call made under it, and the next required step.
 
 ${steps}
 
-## 3. How a Hanami call is built
+## 4. How a Hanami call is built
 
 \`\`\`
 ${CALL_TEMPLATE}
@@ -63,7 +69,7 @@ ${CALL_TEMPLATE}
 
 ${bullets(CALL_PRINCIPLES)}
 
-## 4. What to do with what comes back
+## 5. What to do with what comes back
 
 | Kind of change | When |
 | --- | --- |
@@ -71,13 +77,13 @@ ${kinds}
 
 Every change of each kind is reported to the author and logged with \`record_scene_draft_iteration\`.
 
-## 5. Hanami behaviour to plan around
+## 6. Hanami behaviour to plan around
 
 | Behaviour | What to do |
 | --- | --- |
 ${behaviour}
 
-## 6. The reviewers
+## 7. The reviewers
 
 \`request_reviews\` runs the gatekeeper by default and a craft reviewer only when the author asks for it by name (\`skills\`), and returns a launch prompt for each. Only the gatekeeper can BLOCK, and only on a hard contradiction with the manuscript or a broken story ruling; every other finding is a FLAG (shown, stored, not blocking) or a NOTE. A block is released by the author's words, quoted. The craft skills are also Claude's own writing guides (\`get_craft_skill\`).
 
@@ -85,19 +91,19 @@ ${behaviour}
 | --- | --- | --- | --- |
 ${reviewers}
 
-## 7. Craft rules applied to every call and fix
+## 8. Craft rules applied to every call and fix
 
 ${bullets(CRAFT_RULES)}
 
-## 8. Saving
+## 9. Saving
 
 ${bullets(SAVING_RULES)}
 
-## 9. Corrections since the 26 Nov document
+## 10. Corrections since the 26 Nov document
 
 ${bullets(CORRECTIONS)}
 
-## 10. Limits, stated plainly
+## 11. Limits, stated plainly
 
 ${bullets(LIMITS)}
 `;

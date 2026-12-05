@@ -18,7 +18,7 @@ interface Check {
   // Which rulings switch this check on.
   enabledBy: RegExp;
   targets: ReviewTargetType[];
-  run: (text: string) => PrecheckProblem | null;
+  run: (text: string, rules: string) => PrecheckProblem | null;
 }
 
 const PROSE: ReviewTargetType[] = ["prose_fragment", "prose_scene", "prose_chapter"];
@@ -48,12 +48,18 @@ function countWords(text: string): number {
 const CHECKS: Check[] = [
   {
     id: "length",
-    enabledBy: /800\s*(?:to|-|–)\s*1,?300/i,
+    // Any ruling of the form "about N to M words" (setup writes one from the
+    // author's chapter-length answer; the older 800 to 1,300 ruling matches too).
+    enabledBy: /\d[\d,]*\s*(?:to|-|–)\s*\d[\d,]*\s*words/i,
     targets: ["prose_chapter"],
-    run(text) {
+    run(text, rules) {
+      const m = rules.match(/(\d[\d,]*)\s*(?:to|-|–)\s*(\d[\d,]*)\s*words/i);
+      if (!m) return null;
+      const min = Number(m[1]!.replace(/,/g, ""));
+      const max = Number(m[2]!.replace(/,/g, ""));
       const words = countWords(text);
-      if (words >= 800 && words <= 1300) return null;
-      return { check: "length", problem: `The chapter is ${words} words; the ruling asks for about 800 to 1,300 (splits are welcome).`, examples: [] };
+      if (words >= min && words <= max) return null;
+      return { check: "length", problem: `The chapter is ${words} words; the ruling asks for about ${min.toLocaleString("en-US")} to ${max.toLocaleString("en-US")} (splits are welcome).`, examples: [] };
     },
   },
   {
@@ -112,7 +118,7 @@ export function runPrecheck(text: string, targetType: ReviewTargetType, rulingTe
   const problems: PrecheckProblem[] = [];
   for (const c of CHECKS) {
     if (!c.targets.includes(targetType) || !c.enabledBy.test(rules)) continue;
-    const p = c.run(text);
+    const p = c.run(text, rules);
     if (p) problems.push(p);
   }
   return problems;

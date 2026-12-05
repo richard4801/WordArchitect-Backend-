@@ -326,6 +326,9 @@ baseline voice is foundational to every generation, not something that
 should get crowded out by Codex/History/RAG when the token budget is
 tight.
 
+**A book's own agreed style (New Project Setup) replaces this for that book**
+(author's decision, 5 Dec); the Voice stays the default for books without one.
+
 **Scoped per writer (`user_id`), not per book** — same reasoning already
 established for Banned Terms and Collaboration Learnings: a writer's own
 voice is a property of them, not one story. Unlike those two tables,
@@ -1085,6 +1088,45 @@ reviewers and gates) and the limits. Rendered as:
 Book-specific rules are not in the module; they are `book_rulings` data.
 Tests (`npm run test:workflow`) check every tool a step or skill file names is
 really registered, and that the stale facts are gone.
+
+## New Project Setup — One Question at a Time, Ending in the Book's Own Style
+
+Author's decision, 5 Dec: when a new project starts, Claude sets it up by
+asking questions "one after the other", never "barraging lists", and, once the
+author has said what the story is about, uses the craft skills to agree a
+writing style that fits the project. Setup ends with the book ready; it never
+starts planning ("planning should be an option when it seems like I have
+nothing"). `src/services/projectSetup.ts`, migration `038_project_setup.sql`
+(`project_setups`; `books.style_guide`, `books.project_profile`).
+
+- **The backend holds the question order** (`SETUP_STEPS`), so Claude only
+  ever receives the one question to ask now; the next is revealed only after
+  `answer_project_setup` records the author's words. That is what makes "one
+  at a time" structural rather than a prompt instruction.
+- **Questions**: title (the book is created here; there was no create-book
+  tool on MCP before this), premise, genre, POV (first/third + whose; second
+  person is refused, the narration check can't verify it), tense (POV + tense
+  switch on the Narration Switch), heat, tone, platform and chapter length
+  (becomes a `house_rule` "Chapters of about N to M words", which the free
+  pre-check now reads for any N and M), hard limits (optional; each becomes a
+  story `ruling`, which the gatekeeper can BLOCK on). Then style decisions,
+  one per step: narration, rhythm, dialogue, description and figures, emotion,
+  sex scenes (only when heat is explicit or "some"), chapter openings and
+  endings; then one final check of the assembled guide.
+- **Style decisions require the craft guides**: each style answer is refused
+  (`craftSkillsRefusal`) until the guides the premise calls for are loaded,
+  plus the smut guide for an explicit book.
+- **The style is used by Hanami and the reviewers** and, for its book,
+  REPLACES the writer's personal Writing Voice (author's choice):
+  `chooseStyleSection` / `resolveStyleSection` in `rag.ts` serve
+  `/generate-prose` and `generate_prose_direct`; the review context pack adds
+  it as the book's style (a broken style decision is a FLAG).
+- MCP: `start_project_setup { userId }` (resumes an unfinished one),
+  `answer_project_setup { setupId, answer, values?, skip? }`,
+  `get_project_setup { setupId? | userId? }`, `get_project_style { bookId }`,
+  `update_project_style { bookId, styleGuide, authorWords }`. REST: `PATCH
+  /api/v1/books/:id` accepts `styleGuide`; `GET /api/v1/books/:id` returns
+  `style_guide` and `project_profile`.
 
 ## Collaboration Learnings
 

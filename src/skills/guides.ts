@@ -84,11 +84,13 @@ export async function craftSkillsRefusal(
   bookId: string,
   text: string,
   action: DraftingAction,
-  deps: { recentLoads?: (bookId: string) => Promise<Set<string>>; enabled?: boolean } = {}
+  deps: { recentLoads?: (bookId: string) => Promise<Set<string>>; enabled?: boolean; alsoRequire?: { key: SkillKey; why: string }[] } = {}
 ): Promise<string | null> {
   if (!(deps.enabled ?? isCraftSkillsGateEnabled())) return null;
   const loaded = await (deps.recentLoads ?? recentGuideLoadsDefault)(bookId);
-  const missing = requiredGuides(text, action).filter((g) => !loaded.has(g.key));
+  const required = requiredGuides(text, action);
+  for (const extra of deps.alsoRequire ?? []) if (!required.some((g) => g.key === extra.key)) required.push(extra);
+  const missing = required.filter((g) => !loaded.has(g.key));
   if (!missing.length) return null;
   return `${actionLabel} refused: this work calls for craft skills you haven't loaded in the last ${READ_WINDOW_HOURS} hours. Call get_craft_skill for each, use it to shape what you write, then try again:\n${missing
     .map((g) => `- ${g.key} (${getSkill(g.key)?.title}): ${g.why}`)

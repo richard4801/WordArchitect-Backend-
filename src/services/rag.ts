@@ -4,6 +4,7 @@ import { textMentionsAnyOf } from "../lib/textMatch.js";
 import { generateEmbedding } from "./embedding.js";
 import { expandSceneBeatConcepts } from "./queryExpansion.js";
 import { getWritingVoiceProfile } from "./writingVoice.js";
+import { getBookStyleGuide, buildBookStyleSection } from "./bookStyle.js";
 import type { CodexEntry, ManuscriptChunkMatch } from "../types/domain.js";
 
 // The hard ceiling from CLAUDE.md's Strict Context Boundary: Layer 1 + 2 +
@@ -170,6 +171,22 @@ export function buildVoiceSection(styleProfile: string | null): string {
   if (!styleProfile) return "";
   const text = `## This Writer's Voice — Write In This Style\n\n${styleProfile}`;
   return truncateToTokenBudget(text, VOICE_TOKEN_BUDGET);
+}
+
+// The one style section a Hanami call gets (author's decision, 5 Dec): the
+// book's agreed style when it has one (New Project Setup), which REPLACES the
+// writer's personal Writing Voice for that book; otherwise the Writing Voice.
+export function chooseStyleSection(bookStyle: string | null, voiceProfile: string | null): { section: string; source: "book" | "voice" | "none" } {
+  if (bookStyle) return { section: buildBookStyleSection(bookStyle), source: "book" };
+  const voice = buildVoiceSection(voiceProfile);
+  return { section: voice, source: voice ? "voice" : "none" };
+}
+
+export async function resolveStyleSection(userId: string, bookId: string): Promise<{ section: string; source: "book" | "voice" | "none" }> {
+  const bookStyle = await getBookStyleGuide(bookId);
+  if (bookStyle) return chooseStyleSection(bookStyle, null);
+  const voice = await getWritingVoiceProfile(userId);
+  return chooseStyleSection(null, voice?.style_profile ?? null);
 }
 
 // Layer 1 — Codex (Explicit Match): scans the scene beat for known
@@ -529,14 +546,15 @@ export async function assembleContextPayload(params: AssembleContextParams): Pro
     includeVoice = true,
   } = params;
 
-  const [layer1, layer3Gathered, voiceProfile] = await Promise.all([
+  const [layer1, layer3Gathered, styleResolved] = await Promise.all([
     buildLayer1Codex(bookId, userSceneBeat),
     gatherLayer3Candidates(bookId, userSceneBeat),
-    includeVoice ? getWritingVoiceProfile(userId) : Promise.resolve(null),
+    includeVoice ? resolveStyleSection(userId, bookId) : Promise.resolve({ section: "", source: "none" as const }),
   ]);
   const layer2 = buildLayer2RecentHistory(recentHistoryText);
   const instructions = buildChapterInstructionsSection(chapterInstructions, chapterAvoid);
-  const voiceSection = buildVoiceSection(voiceProfile?.style_profile ?? null);
+  // The book's style when it has one, else the writer's Voice (chooseStyleSection).
+  const voiceSection = styleResolved.section;
 
   const sections: string[] = [];
   let usedTokens = reservedTokens;

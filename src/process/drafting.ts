@@ -11,7 +11,7 @@
 // here: they are data in book_rulings, shown to every reviewer.
 // Bump PROCESS_VERSION whenever any of this changes.
 
-export const PROCESS_VERSION = "2026-12-05.2";
+export const PROCESS_VERSION = "2026-12-05.3";
 
 export interface ProcessStep {
   n: number;
@@ -143,6 +143,14 @@ export const STEPS: ProcessStep[] = [
     tools: ["get_manuscript_chapter", "save_manuscript_scene", "create_note", "finish_scene_draft_session"],
     enforced: "save_manuscript_scene refuses if the text differs from what was reviewed, and on a BLOCKED, incomplete or unfinished review until the author says to save anyway: pass their words, quoted, as writerOverride (no reason needed).",
   },
+];
+
+// Starting a new book (author's decision, 5 Dec).
+export const NEW_PROJECT_RULES: string[] = [
+  "When the author starts a new book, call start_project_setup. The backend gives you ONE question at a time; ask only that question, in your own words, and wait. Never list or preview questions.",
+  "Record each answer with answer_project_setup (their words quoted, plus the values the question names). The book is created at the title; POV and tense switch on the narration check; hard limits become story rulings; chapter length becomes a ruling.",
+  "Once the author has said what the story is about, load the craft guides the premise calls for and agree the project's writing style with them one decision at a time, each with a one-line example. The approved style is saved to the book and replaces the personal Writing Voice for that book, for Hanami and the reviewers.",
+  "Setup ends with the book ready. Don't start planning on your own; follow the conversation, and suggest the Planning Engine only when the author seems to have nothing to go on.",
 ];
 
 export const CALL_TEMPLATE = `compiledContext:

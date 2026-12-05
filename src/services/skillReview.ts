@@ -8,6 +8,7 @@ import { getBookFacts } from "./bookFacts.js";
 import { scanForSlop, countWords, type SlopScanResult } from "../skills/antiSlopScan.js";
 import { SKILLS, getSkill, skillAppliesTo, MARKET_STALE_AFTER_DAYS } from "../skills/registry.js";
 import { listBookRulings, formatRulings } from "./bookRulings.js";
+import { getBookStyleGuide } from "./bookStyle.js";
 import { runPrecheck, describePrecheck, isPrecheckEnabled, type PrecheckProblem } from "../skills/precheck.js";
 import type {
   CriterionVerdict,
@@ -173,16 +174,20 @@ export interface ContextPack {
   thinCodex: string[];
   previousChapterTail: string | null;
   chapterBeats: string;
+  // The book's agreed style (New Project Setup); a broken style decision is a
+  // FLAG, like a style ruling.
+  styleGuide?: string | null;
 }
 
 export async function buildContextPack(bookId: string, text: string, chapterNumber: number | null): Promise<ContextPack> {
-  const [facts, narrationSetting, codex, previous, beats, notes] = await Promise.all([
+  const [facts, narrationSetting, codex, previous, beats, notes, styleGuide] = await Promise.all([
     getBookFacts(bookId).catch(() => null),
     getBookNarrationSetting(bookId),
     matchedCodex(bookId, text),
     chapterNumber && chapterNumber > 1 ? chapterPlainText(bookId, chapterNumber - 1) : Promise.resolve(null),
     chapterNumber ? chapterBeatsText(bookId, chapterNumber) : Promise.resolve(""),
     pinnedNotesText(bookId),
+    getBookStyleGuide(bookId).catch(() => null),
   ]);
   return {
     highestChapter: facts?.highestChapter ?? null,
@@ -192,6 +197,7 @@ export async function buildContextPack(bookId: string, text: string, chapterNumb
     thinCodex: codex.thin,
     previousChapterTail: previous ? tailWords(previous, PREVIOUS_CHAPTER_TAIL_WORDS) : null,
     chapterBeats: beats,
+    styleGuide,
   };
 }
 
@@ -225,6 +231,7 @@ export function buildSharedBlock(params: {
   if (p?.highestChapter) parts.push(`The manuscript currently runs to chapter ${p.highestChapter}.`);
   if (p?.narration) parts.push(`The book's narration setting is ${p.narration}.`);
   if (p?.rulings) parts.push("", "# The author's rulings (they outrank every craft rule; breaking one is a finding)", p.rulings);
+  if (p?.styleGuide) parts.push("", "# This book's agreed style (the author approved it; breaking it is a style finding, a FLAG, never a BLOCK)", p.styleGuide);
   if (p?.pinnedNotes) parts.push("", "# Pinned notes (the author's ledger: latest state, timing, rulings)", p.pinnedNotes);
   if (p?.codex) parts.push("", "# Codex entries for names in the text", p.codex);
   if (p?.thinCodex.length) parts.push(`THIN CODEX: ${p.thinCodex.join(", ")} have little or nothing in the Codex. Check the manuscript for them; don't rely on the Codex.`);
