@@ -291,6 +291,7 @@ export type AgentRole =
   // override a skill's built-in rubric with an agent_prompts row.
   | "skill_werewolf_genre"
   | "skill_romance_craft"
+  | "skill_smut"
   | "skill_erotic_heat"
   | "skill_serial_plotting"
   | "skill_secrets_reveals"
@@ -313,6 +314,7 @@ export const VALID_AGENT_ROLES: AgentRole[] = [
   "platform_researcher",
   "skill_werewolf_genre",
   "skill_romance_craft",
+  "skill_smut",
   "skill_erotic_heat",
   "skill_serial_plotting",
   "skill_secrets_reveals",

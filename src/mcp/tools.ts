@@ -21,6 +21,10 @@ import {
   finishSceneDraftSession,
 } from "../services/sceneDraftSessions.js";
 import { diffDrafts } from "../lib/textDiff.js";
+import { PrecheckError } from "../services/skillReview.js";
+import { CRAFT_SKILL_KEYS, renderGuide, recordGuideLoad, craftSkillsRefusal, requiredGuides } from "../skills/guides.js";
+import { SKILLS, getSkill } from "../skills/registry.js";
+import type { SkillKey } from "../skills/types.js";
 import { requestReviews, getReviewBrief, submitReviewVerdict, getSkillReview, checkReviewForAcceptance, describeReview, SkillReviewGateError } from "../services/skillReview.js";
 import { scanForSlop, formatSlopScanNote } from "../skills/antiSlopScan.js";
 import { recordManuscriptRead, manuscriptFirstRefusal } from "../services/manuscriptFirst.js";
@@ -817,6 +821,51 @@ export function registerWordArchitectTools(server: McpServer): void {
   );
 
   server.registerTool(
+    "list_craft_skills",
+    {
+      title: "List Craft Skills",
+      description:
+        "Lists the craft skills you use while writing (every reviewer skill except the gatekeeper): anti-slop, fiction fundamentals, serial pull, werewolf genre promises, romance craft, secrets and reveals, smut (sex scenes), current market, translation fidelity. Pass the text you're about to work on (a card, a beat, a draft) and it also says which ones that text requires: record_prompt_approval, generate_prose_direct and start_scene_draft_session refuse until each required skill was loaded with get_craft_skill in the last 6 hours.",
+      inputSchema: {
+        text: z.string().optional().describe("What you're about to plan or prompt, to see which skills it requires"),
+      },
+    },
+    async ({ text }) => {
+      const required = text ? requiredGuides(text, "card") : [];
+      const lines = CRAFT_SKILL_KEYS.map((k) => {
+        const r = required.find((g) => g.key === k);
+        return `- ${k}: ${getSkill(k)?.title}${r ? `  [REQUIRED for this text: ${r.why}]` : ""}`;
+      });
+      return textResult(lines.join("\n"));
+    }
+  );
+
+  server.registerTool(
+    "get_craft_skill",
+    {
+      title: "Get Craft Skill",
+      description:
+        "Loads one craft skill's writing guide: the standard to write to while you build a beat card, write the Hanami prompts, correct what comes back and stitch. Load every skill the work calls for BEFORE you write (the drafting tools check, and name any you missed), and use it: shape the card and prompts by it, and check the result against its checklist. It is the same standard the skill's reviewer applies when the author asks for that review. The author's rulings and the manuscript outrank it. The gatekeeper is not a craft skill and is not loadable.",
+      inputSchema: {
+        bookId: z.string().describe("The book you're writing for (loads are recorded per book)"),
+        skill: z.string().describe("The craft skill's key, from list_craft_skills (e.g. smut, anti_slop)"),
+      },
+    },
+    async ({ bookId, skill }) => {
+      try {
+        const def = getSkill(skill as SkillKey);
+        if (!def || def.key === "gatekeeper") {
+          return errorResult(`No craft skill "${skill}". Craft skills: ${CRAFT_SKILL_KEYS.join(", ")}. The gatekeeper is a reviewer only.`);
+        }
+        await recordGuideLoad(bookId, def.key);
+        return textResult(renderGuide(def));
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
     "get_drafting_process",
     {
       title: "Get Drafting Process",
@@ -852,7 +901,7 @@ export function registerWordArchitectTools(server: McpServer): void {
     {
       title: "Record the Author's Go",
       description:
-        "Records the author's Go on the exact Hanami prompts for a chapter's beats. Call it ONLY after you have shown the author every prompt (compiledContext and sceneBeat per beat) and they have said Go in this conversation; writerApproval is their words, quoted exactly, never your paraphrase and never assumed. Requires the beat card's completed review (cardReviewId from request_reviews with targetType beat_card); a BLOCKED or incomplete card review needs writerOverride with the author's own reason. Returns the approvalId that generate_prose_direct requires. The beats are matched by sceneBeat (compiledContext is stored for the author to see but may change between beats as accepted prose becomes the anchor). A new beat or a changed fact needs a new Go. The backend cannot prove the author said the words you quote: they are stored and shown back to the author, so quote exactly.",
+        "Records the author's Go on the exact Hanami prompts for a chapter's beats. Call it ONLY after you have shown the author every prompt (compiledContext and sceneBeat per beat) and they have said Go in this conversation; writerApproval is their words, quoted exactly, never your paraphrase and never assumed. Requires the beat card's review (cardReviewId from request_reviews with targetType beat_card); a BLOCKED, incomplete or unfinished card review needs writerOverride with the author's words, quoted (no reason needed). Returns the approvalId that generate_prose_direct requires. The beats are matched by sceneBeat (compiledContext is stored for the author to see but may change between beats as accepted prose becomes the anchor). A new beat or a changed fact needs a new Go. The backend cannot prove the author said the words you quote: they are stored and shown back to the author, so quote exactly.",
       inputSchema: {
         userId: z.string().describe("The writer's user ID"),
         bookId: z.string().describe("The book's ID"),
@@ -869,11 +918,18 @@ export function registerWordArchitectTools(server: McpServer): void {
           .min(1)
           .describe("Every prompt the author approved, in order. Index 0 is the first."),
         writerApproval: z.string().describe("The author's own words of approval, quoted exactly (e.g. \"Go\")"),
-        writerOverride: z.string().optional().describe("Only when the card review is BLOCKED or incomplete and the author chose to go ahead: their reason, in their words"),
+        writerOverride: z.string().optional().describe("Only when the card review is BLOCKED, incomplete or still pending and the author told you to go ahead anyway: their words, quoted. No reason needed."),
       },
     },
     async ({ userId, bookId, chapterNumber, cardReviewId, beats, writerApproval, writerOverride }) => {
       try {
+        const craftRefusal = await craftSkillsRefusal(
+          "Recording this Go",
+          bookId,
+          beats.map((b) => `${b.sceneBeat}\n${b.compiledContext}`).join("\n\n"),
+          "card"
+        );
+        if (craftRefusal) return errorResult(craftRefusal);
         const { approval, note } = await recordPromptApproval({ userId, bookId, chapterNumber, cardReviewId, beats, writerApproval, writerOverride });
         return textResult(
           [
@@ -939,6 +995,8 @@ export function registerWordArchitectTools(server: McpServer): void {
       try {
         const refusal = await manuscriptFirstRefusal("Sending this to Hanami", bookId, `${sceneBeat}\n\n${compiledContext}`);
         if (refusal) return errorResult(refusal);
+        const craftRefusal = await craftSkillsRefusal("Sending this to Hanami", bookId, `${sceneBeat}\n\n${compiledContext}`, "beat");
+        if (craftRefusal) return errorResult(craftRefusal);
         let goNote = "";
         if (isGoGateEnabled()) {
           try {
@@ -1054,6 +1112,8 @@ export function registerWordArchitectTools(server: McpServer): void {
       try {
         const refusal = await manuscriptFirstRefusal("Starting this draft session", bookId, `${sceneBeat}\n\n${plotPoints.join("\n")}`);
         if (refusal) return errorResult(refusal);
+        const craftRefusal = await craftSkillsRefusal("Starting this draft session", bookId, `${sceneBeat}\n\n${plotPoints.join("\n")}`, "session");
+        if (craftRefusal) return errorResult(craftRefusal);
         const session = await startSceneDraftSession({ userId, bookId, sceneBeat, plotPoints, chapterNumber, label });
         return textResult(JSON.stringify(session, null, 2));
       } catch (err) {
@@ -1183,7 +1243,7 @@ export function registerWordArchitectTools(server: McpServer): void {
     {
       title: "Request Skill Reviews",
       description:
-        "Starts the independent reviews of a piece of text and returns one launch prompt per applicable reviewer skill. Reviews are NOT run by you: for each launch prompt, spawn a SEPARATE subagent (Opus) with that prompt verbatim. Each subagent fetches its own brief from the backend (get_review_brief), judges the text, and submits its own verdict (submit_review_verdict); you never see or edit the brief, and you must never write or submit a verdict yourself — the work must not grade itself. The backend builds the context each reviewer gets (Codex entries named in the text, the end of the previous chapter, this chapter's planned beats, the author's pinned notes, the narration setting); you supply only the text and where it sits. save_manuscript_scene requires the returned reviewId, refuses while any review is still pending, and checks that the saved text is exactly the reviewed text. Run this on the final text after your last edit. Show the author every FLAG before saving. TRANSLATION BOOKS (a translation_of book link): only one reviewer runs, translation fidelity, and the backend gives it the source chapter from the original book (same chapterNumber, which is then required); the craft reviewers are skipped because a translator may not change the source's plot.",
+        "Starts the independent reviews of a piece of text and returns one launch prompt per reviewer. By DEFAULT ONLY THE GATEKEEPER runs (continuity and the author's rulings; on a translation book, the fidelity reviewer). The craft reviewers (anti_slop, werewolf_genre, romance_craft, smut, serial_plotting, secrets_reveals, fiction_fundamentals, current_market) run ONLY when the author asks for them by name in this conversation: pass them in skills. Never add a craft reviewer the author didn't ask for. A free pre-check runs first on the author's mechanical rulings (length, POV first line, * * *, banned patterns, dashes) and refuses before any reviewer is launched if it finds a problem; fix it, or pass acceptPrecheck with the author's words. After fixing what a review found, pass previousReviewId: the gatekeeper then re-checks only the changed paragraphs, which costs far less than a full review. Reviews are NOT run by you: for each launch prompt, spawn a SEPARATE subagent (Opus) with that prompt verbatim. Each subagent fetches its own brief from the backend (get_review_brief), judges the text, and submits its own verdict (submit_review_verdict); you never see or edit the brief, and you must never write or submit a verdict yourself — the work must not grade itself. The backend builds the context each reviewer gets (Codex entries named in the text, the end of the previous chapter, this chapter's planned beats, the author's pinned notes, the narration setting); you supply only the text and where it sits. save_manuscript_scene requires the returned reviewId, refuses while any review is still pending, and checks that the saved text is exactly the reviewed text. Run this on the final text after your last edit. Show the author every FLAG before saving. TRANSLATION BOOKS (a translation_of book link): only one reviewer runs, translation fidelity, and the backend gives it the source chapter from the original book (same chapterNumber, which is then required); the craft reviewers are skipped because a translator may not change the source's plot.",
       inputSchema: {
         userId: z.string().describe("The writer's user ID"),
         bookId: z.string().describe("The book's ID"),
@@ -1193,21 +1253,45 @@ export function registerWordArchitectTools(server: McpServer): void {
           .describe("beat_card: a chapter card (POV, time, place, cast, hard facts, the moments in order, rules), reviewed before the author says Go; prose_fragment: a paragraph or a few; prose_scene: one scene; prose_chapter: a whole chapter"),
         chapterNumber: z.number().int().optional().describe("Chapter this text belongs to — strongly recommended: it is how reviewers get the previous chapter's ending and this chapter's beats"),
         sceneDraftSessionId: z.string().optional().describe("The scene draft session this text came from, if any (for the record)"),
+        skills: z
+          .array(z.string())
+          .optional()
+          .describe("Which reviewers to run. Omit for the default (the gatekeeper). Add craft reviewers ONLY when the author asked for them by name, e.g. [\"gatekeeper\", \"anti_slop\"] or just [\"smut\"]."),
+        previousReviewId: z
+          .string()
+          .optional()
+          .describe("After fixing what a previous review of this same chapter found: its reviewId. The reviewer then judges only the paragraphs that changed, and checks the previous findings are fixed."),
+        acceptPrecheck: z
+          .string()
+          .optional()
+          .describe("Only if the author told you to keep what the free pre-check flagged: their words, quoted."),
       },
     },
-    async ({ userId, bookId, text, targetType, chapterNumber, sceneDraftSessionId }) => {
+    async ({ userId, bookId, text, targetType, chapterNumber, sceneDraftSessionId, skills, previousReviewId, acceptPrecheck }) => {
       try {
         const refusal = await manuscriptFirstRefusal("Requesting reviews", bookId, text);
         if (refusal) return errorResult(refusal);
-        const { review, items, launches } = await requestReviews({
-          userId,
-          bookId,
-          text,
-          targetType,
-          chapterNumber: chapterNumber ?? null,
-          sceneDraftSessionId: sceneDraftSessionId ?? null,
-        });
-        const skipped = items.filter((i) => i.status === "not_applicable").map((i) => `${i.brief.title} (${i.reason})`);
+        const unknown = (skills ?? []).filter((k) => !getSkill(k as SkillKey));
+        if (unknown.length) return errorResult(`Unknown reviewer(s): ${unknown.join(", ")}. Known: ${SKILLS.map((k) => k.key).join(", ")}.`);
+        let requested;
+        try {
+          requested = await requestReviews({
+            userId,
+            bookId,
+            text,
+            targetType,
+            chapterNumber: chapterNumber ?? null,
+            sceneDraftSessionId: sceneDraftSessionId ?? null,
+            onlySkills: skills?.length ? (skills as SkillKey[]) : undefined,
+            previousReviewId: previousReviewId ?? null,
+            acceptPrecheck: acceptPrecheck ?? null,
+          });
+        } catch (err) {
+          if (err instanceof PrecheckError) return errorResult(err.message);
+          throw err;
+        }
+        const { review, items, launches } = requested;
+        const skipped = items.filter((i) => i.status === "not_applicable" && !/^Not requested/.test(i.reason ?? "")).map((i) => `${i.brief.title} (${i.reason})`);
         const body = [
           `reviewId: ${review.id}`,
           `${launches.length} reviewer(s) to launch. Spawn ONE separate subagent per prompt below, passing the prompt verbatim; run them in parallel. Do not review the text yourself and do not submit verdicts yourself.`,
@@ -1233,9 +1317,13 @@ export function registerWordArchitectTools(server: McpServer): void {
       inputSchema: {
         userId: z.string().describe("The writer's user ID"),
         runId: z.string().describe("The planning_runs row ID"),
+        skills: z
+          .array(z.string())
+          .optional()
+          .describe("Which reviewers to run. Omit for the default (the gatekeeper, which reviews Act/Part outlines and beats). Add craft reviewers only when the author asks for them by name."),
       },
     },
-    async ({ userId, runId }) => {
+    async ({ userId, runId, skills }) => {
       try {
         const run = await loadPlanningRunForReview(runId);
         const unit = currentUnitKey(run);
@@ -1261,8 +1349,9 @@ export function registerWordArchitectTools(server: McpServer): void {
           planningUnit: unit,
           planningStage: stage,
           extraContext,
+          onlySkills: skills?.length ? (skills as SkillKey[]) : undefined,
         });
-        const skipped = items.filter((i) => i.status === "not_applicable").map((i) => i.brief.title);
+        const skipped = items.filter((i) => i.status === "not_applicable" && !/^Not requested/.test(i.reason ?? "")).map((i) => i.brief.title);
         return textResult(
           [
             `reviewId: ${review.id} (unit ${unit})`,
@@ -1308,7 +1397,7 @@ export function registerWordArchitectTools(server: McpServer): void {
       inputSchema: {
         bookId: z.string().describe("The book's ID"),
         ruling: z.string().describe("The ruling, stated plainly"),
-        category: z.enum(RULING_CATEGORIES).optional().describe("house_rule | banned_pattern | voice | ruling"),
+        category: z.enum(RULING_CATEGORIES).optional().describe("ruling = a STORY ruling (what may or may not happen, be revealed or be written yet; a required beat): breaking it can BLOCK a save. house_rule / banned_pattern / voice = style: breaking it is a FLAG. Default ruling."),
         source: z.string().optional().describe("Where it came from, e.g. 'ch573' or 'author, 26 Nov'"),
       },
     },
@@ -1405,7 +1494,7 @@ export function registerWordArchitectTools(server: McpServer): void {
     {
       title: "Save Manuscript Scene",
       description:
-        "Saves accepted prose into permanent manuscript memory (chunked and embedded), so future generations — automatic or Claude-assisted — can recall it, AND appends it to that chapter's content in the rich-text editor (manuscript_chapters) so the writer can see and edit it there too — creating the chapter row if it doesn't exist yet. Appends rather than replaces if the chapter already has editor content, so this never overwrites anything the writer was editing themselves. Call this once the writer has accepted a generated or hand-written scene. skillReviewId is REQUIRED: the reviewId from request_reviews on the exact rawText, after every reviewer subagent has submitted. The save is refused while any review is pending, if the review belongs to another book, or if it was run on different text (content hash). FLAGs never block (show them to the author). A BLOCK, or a review a reviewer couldn't complete, refuses the save unless writerOverride carries the author's own reason (stored and shown to the author). Never invent an override the author didn't give.",
+        "Saves accepted prose into permanent manuscript memory (chunked and embedded), so future generations — automatic or Claude-assisted — can recall it, AND appends it to that chapter's content in the rich-text editor (manuscript_chapters) so the writer can see and edit it there too — creating the chapter row if it doesn't exist yet. Appends rather than replaces if the chapter already has editor content, so this never overwrites anything the writer was editing themselves. Call this once the writer has accepted a generated or hand-written scene. skillReviewId is REQUIRED: the reviewId from request_reviews on the exact rawText, after every reviewer subagent has submitted. The save is refused if the review belongs to another book or was run on different text (content hash). FLAGs never block (show them to the author). A BLOCK, a reviewer that failed, or one that hasn't answered refuses the save until the author tells you to save anyway: then pass writerOverride with their words, quoted. No reason is needed; never invent an override the author didn't give.",
       inputSchema: {
         userId: z.string().describe("The user's ID"),
         bookId: z.string().describe("The book's ID"),
@@ -1420,7 +1509,7 @@ export function registerWordArchitectTools(server: McpServer): void {
           .string()
           .optional()
           .describe(
-            "Only when the review is BLOCKED or incomplete AND the author has decided to keep the text anyway: the author's reason, in their words. Stored on the review and shown back to them."
+            "Only when the review is BLOCKED, incomplete or still pending AND the author told you to save anyway: their words, quoted exactly (e.g. \"save it anyway\"). No reason needed. Stored on the review with the blocks it overrode."
           ),
         chapterTitle: z
           .string()

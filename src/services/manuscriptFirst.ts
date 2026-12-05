@@ -30,7 +30,7 @@ export function isManuscriptFirstEnabled(): boolean {
 
 export async function recordManuscriptRead(params: {
   bookId: string;
-  tool: "search_manuscript" | "get_manuscript_chapter" | "get_codex_entry";
+  tool: "search_manuscript" | "get_manuscript_chapter" | "get_codex_entry" | "get_craft_skill";
   query?: string | null;
   chapterNumber?: number | null;
   entryName?: string | null;
@@ -154,6 +154,7 @@ async function recentReadsDefault(bookId: string, sinceIso: string): Promise<Rea
     .from("manuscript_reads")
     .select("tool, query, entry_name")
     .eq("book_id", bookId)
+    .neq("tool", "get_craft_skill")
     .gte("created_at", sinceIso)
     .limit(5000);
   if (error) throw new Error(`Failed to read the manuscript lookup log: ${error.message}`);

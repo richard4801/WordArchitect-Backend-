@@ -119,8 +119,8 @@ export interface RecordApprovalParams {
   cardReviewId?: string | null | undefined;
   beats: { label: string; sceneBeat: string; compiledContext: string }[];
   writerApproval: string;
-  // The author's reason for going ahead over a BLOCKED or incomplete card
-  // review, in their own words. Stored on the review.
+  // The author's words for going ahead over a BLOCKED, incomplete or unfinished
+  // card review, quoted. No reason needed. Stored on the review.
   writerOverride?: string | null | undefined;
 }
 
@@ -168,22 +168,23 @@ export async function recordPromptApproval(
       throw new PromptApprovalError(`Not recorded: that card review is for chapter ${review.chapter_number}, not ${params.chapterNumber}.`);
     }
     const overall = overallFromItems(items);
-    if (overall === "pending") {
-      throw new PromptApprovalError("Not recorded: the card review still has reviewers without a verdict. Wait for every subagent to submit.");
-    }
-    if (overall === "blocked" || overall === "incomplete") {
-      const reason = params.writerOverride?.trim() || review.override_reason?.trim();
-      if (!reason) {
+    if (overall === "passed" || overall === "flagged") {
+      note = ` Card review ${review.id}: ${overall}.`;
+    } else {
+      // The author's word is enough (author's decision, 5 Dec): it covers a
+      // BLOCK, a reviewer that failed, and one that never answered.
+      const words = params.writerOverride?.trim() || review.override_reason?.trim();
+      if (!words) {
         throw new PromptApprovalError(
-          `Not recorded: the card review is ${overall.toUpperCase()}. Fix the card and review it again, or, only if the author decides to go ahead anyway, pass writerOverride with the author's reason in their own words.`
+          overall === "pending"
+            ? "Not recorded: the card review still has reviewers without a verdict. Wait for every subagent to submit, or, if the author tells you to go ahead anyway, pass writerOverride with their words, quoted."
+            : `Not recorded: the card review is ${overall.toUpperCase()}. Fix the card and review it again (previousReviewId re-checks only what changed), or, if the author tells you to go ahead anyway, pass writerOverride with their words, quoted. No reason is needed.`
         );
       }
       if (params.writerOverride?.trim() && !review.override_reason) {
-        await reviews.updateReview(review.id, { override_reason: reason, overridden_at: new Date().toISOString() });
+        await reviews.updateReview(review.id, { override_reason: words, overridden_at: new Date().toISOString() });
       }
-      note = ` Recorded OVER a ${overall} card review; author override: "${reason}".`;
-    } else {
-      note = ` Card review ${review.id}: ${overall}.`;
+      note = ` Recorded over a ${overall} card review on the author's word: "${words}".`;
     }
   } else {
     cardReviewId = cardReviewId ?? null;

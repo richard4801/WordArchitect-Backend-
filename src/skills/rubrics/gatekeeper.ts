@@ -12,9 +12,10 @@ import type { SkillDefinition } from "../types.js";
 // - Book-specific rulings ("man" is Jace's word, no frost words in Southern
 //   scenes, no quoted past dialogue, …) are DATA (book_rulings), listed in the
 //   brief, not baked in here.
-// It is the only reviewer that can BLOCK, and only on: a hard contradiction
-// with the manuscript, a core prose failure, or a violation of an author
-// ruling. Every continuity claim must cite a chapter and an exact quote, which
+// It is the only reviewer that can BLOCK, and only on a hard contradiction
+// with the manuscript or a broken STORY ruling (author's decision, 5 Dec:
+// style rulings, banned patterns and prose failures are FLAGs, after the
+// first week's data showed 17 of 37 BLOCKs were style rulings). Every continuity claim must cite a chapter and an exact quote, which
 // the backend checks against that chapter's text.
 export const gatekeeperSkill: SkillDefinition = {
   key: "gatekeeper",
@@ -41,7 +42,7 @@ A Telling: named emotions in place of their evidence; summarised dialogue or act
 B Suggestive instead of direct: hedges ("seemed to", "something like", "almost", "as if" used to hedge, "somehow"); implying an action or meaning the reader needs stated; euphemism where the character would be blunt.
 C Choppy: stacked fragments or one-line paragraphs with no rhythm; stop-start sentences where one fluid sentence should carry the movement; missing connective tissue; tangled syntax. A deliberate single-line punch that lands is kept.
 D Softening: cruelty, fear, violence or anger cushioned; comfort or tenderness the characters don't feel; a character made more reasonable or apologetic than they are; soft fades at the edge of a beat. EXCEPTION: softening that is an earned payoff recorded in the arc (a grovel the story has set up) is not a fault.
-F The author's rulings and banned patterns, as listed in your brief, including: the open-and-close-mouth pattern; "put his hand on" and its variants; summarised small actions that should be played; quoted past dialogue in a memory (it is retold in the narrator's words, never quoted); a character's signature words given to someone else; answers too straight where a real person would deflect.
+F The author's rulings, as listed in your brief. STORY rulings (marked [ruling]: what may or may not happen, be revealed or be written yet, beats the author required) are GK14 and break the work. STYLE rulings, voice rulings and banned patterns (marked [house_rule], [voice], [banned_pattern]) are GK17; they include: the open-and-close-mouth pattern; "put his hand on" and its variants; summarised small actions that should be played; quoted past dialogue in a memory (it is retold in the narrator's words, never quoted); a character's signature words given to someone else; answers too straight where a real person would deflect.
 For every prose finding: the exact quoted line, why it weakens the moment for a reader, and the fix SHAPE (what the line must do instead). Never hand back a rewritten line: a drafting model writes the prose.
 
 Stock phrasing and vague description are NOT yours (skill 07 owns them), nor chapter endings (04), dramatic irony (05), or plot armor and escalation (06). Don't duplicate them.`,
@@ -59,8 +60,9 @@ Stock phrasing and vague description are NOT yours (skill 07 owns them), nor cha
     { id: "GK11", title: "B: Suggestive instead of direct", check: "Prose only: do hedges, blur, implication or euphemism stand where the reader needs the thing itself said or shown plainly?" },
     { id: "GK12", title: "C: Choppy narration", check: "Prose only: do stacked fragments, stop-start sentences or missing connective tissue break the flow where the moment should run (a deliberate punch line is fine)?" },
     { id: "GK13", title: "D: Softening", check: "Prose only: is a moment that should be raw cushioned (cruelty made polite, comfort the characters don't feel, a character made more reasonable than they are, a soft fade)? Not a fault when it is an earned payoff the arc has set up." },
-    { id: "GK14", title: "F: Author rulings and banned patterns", check: "Does the work break any author ruling listed in the brief, or use a banned pattern (open-and-close mouth, 'put his hand on', quoted past dialogue in a memory, someone else's signature word, a summarised small action that should be played)? Quote each. Breaking a ruling is major.", blockOn: true },
-    { id: "GK15", title: "Core prose failure", check: "Prose only: is the work's key emotional beat or turning point told, hinted or softened instead of played, or does one prose family (A to D) run through most of the text? Answer major only for one of those two.", blockOn: true },
+    { id: "GK14", title: "Story rulings", check: "Does the work break a STORY ruling in the brief (marked [ruling]): something the author said must not happen, be revealed or be written yet, or a beat the author required that is missing? Quote the line (or name the missing beat) and the ruling. Breaking one is major. Style, voice and banned-pattern rulings are GK17, not this.", blockOn: true },
+    { id: "GK15", title: "Core prose failure", check: "Prose only: is the work's key emotional beat or turning point told, hinted or softened instead of played, or does one prose family (A to D) run through most of the text? Answer major only for one of those two." },
+    { id: "GK17", title: "F: Style rulings and banned patterns", check: "Does the work break a style, voice or banned-pattern ruling in the brief (marked [house_rule], [voice], [banned_pattern]), or use a banned pattern (open-and-close mouth, 'put his hand on', quoted past dialogue in a memory, someone else's signature word, a summarised small action that should be played)? Quote each." },
     { id: "GK16", title: "Unverified", check: "After at least three differently phrased searches, is there anything you could not settle either way? If so answer not_met and list each in the note, so the author is asked rather than guessed at; met if nothing is left open.", minorOnly: true },
   ],
 };

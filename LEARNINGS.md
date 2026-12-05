@@ -355,3 +355,23 @@ craft. Fixed by routing any book with a `translation_of` link to a single
 fidelity reviewer that is handed the source chapter. When adding a new gate or
 reviewer, ask which kinds of book it will meet (original, translation, sequel)
 and whether its rubric can fault something the author of that book cannot fix.
+
+## 2026-12-05 — Look at what the reviewers actually found before deciding what to run
+
+A week of real use put 326 reviewer subagents behind 46 reviews (about 7 per
+card or chapter, repeated after every edit), and the author found it too
+costly. The stored verdicts settled what to cut: every one of the 23 BLOCKs
+came from the gatekeeper; werewolf genre passed 28 of 29 and romance craft 43
+of 46; the heat reviewer ran 21 times, every time on a chapter with no sex
+(its keyword gate fired on "hips", "bed", "tongue" and even "No sex in this
+chapter") and answered n_a to every criterion. And 17 of the 37 BLOCK findings
+were style rulings (length, "opened his mouth", decorative phrasing), several
+of which a regex catches for free. Fixes: gatekeeper by default and craft on
+request, a free pre-check, story-vs-style rulings, re-checks of changed
+paragraphs only, the author's quoted word as the override.
+
+**Rule:** a review panel's cost should be judged from its stored verdicts
+(what each reviewer actually caught, how often it said n_a, how often the
+same text was reviewed again), not from how important each check sounds. A
+keyword gate needs a negation check and a false-positive count before it is
+trusted to launch a paid reviewer.

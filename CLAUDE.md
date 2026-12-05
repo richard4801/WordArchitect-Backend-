@@ -828,7 +828,7 @@ subagents never overwrite each other).
 | 07 Anti-slop | `anti_slop` | cards, prose, every planning stage | FLAG |
 | 01 Werewolf genre promises | `werewolf_genre` | cards, pitch, outlines | FLAG |
 | 02 Romance craft | `romance_craft` | cards, chapters, outlines | FLAG |
-| 03 Heat (only when intimate: keyword gate in the registry) | `erotic_heat` | cards, prose, beats | FLAG |
+| 03 Smut (sex scenes; renamed from "heat" 5 Dec, legacy key `erotic_heat` still resolves) | `smut` | cards, prose, beats | FLAG |
 | 04 Serial pull | `serial_plotting` | cards, chapters, Part outlines and beats | FLAG |
 | 05 Secrets and reveals | `secrets_reveals` | cards, chapters, outlines | FLAG |
 | 06 Fiction fundamentals | `fiction_fundamentals` | cards, chapters, outlines | FLAG |
@@ -836,7 +836,7 @@ subagents never overwrite each other).
 
 Ownership follows `docs/process/GATEKEEPER_CLASH_ANALYSIS.md` section 2 (one owner per class of issue), so one line never collects three flags. The seven craft rubrics were written from the portable findings of each brief; nothing about the other book they were written for is carried over (a test checks for its names).
 
-**The gatekeeper** BLOCKs only on criteria marked `blockOn` (hard contradictions GK1-GK7, an author-ruling violation GK14, a core prose failure GK15); every other finding of its is a FLAG, and Unverified (GK16) is a NOTE so the author is asked. Continuity criteria are `requiresSource`: a not_met answer must cite a chapter and an exact quote, and the backend opens that chapter (`chapterPlainText`) and rejects the verdict if the quote isn't there.
+**The gatekeeper** BLOCKs only on criteria marked `blockOn`: hard contradictions GK1-GK7 and a broken STORY ruling GK14 (a `book_rulings` row with category `ruling`: what may or may not happen, be revealed or be written yet; a required beat). Style, voice and banned-pattern rulings are GK17 and a core prose failure is GK15, both FLAGs (author's decision 5 Dec, after the first week's data showed 17 of 37 BLOCKs were style rulings). `formatRulings` lists story and style rulings apart in every brief. Every other finding of its is a FLAG, and Unverified (GK16) is a NOTE so the author is asked. Continuity criteria are `requiresSource`: a not_met answer must cite a chapter and an exact quote, and the backend opens that chapter (`chapterPlainText`) and rejects the verdict if the quote isn't there.
 
 **The author's rulings** are data: `book_rulings` (migration 036), listed in every brief and above every craft rule (precedence: author rulings > manuscript facts > craft > market). MCP: `list_book_rulings`, `add_book_ruling` (only rulings the author made in the conversation), `retire_book_ruling`. An optional seed of the rulings already on record is in `supabase/seed/book_rulings_grace_of_the_barbarian.sql`, to run only if the author agrees with every line.
 
@@ -874,14 +874,64 @@ contradictions, core prose failures and author rulings. Overall status:
 valid verdict) > `flagged` > `passed`.
 
 **The gate**: MCP `save_manuscript_scene` REQUIRES `skillReviewId`. It is
-refused while any review is pending, if the review belongs to another book,
-or if the text differs from what was reviewed (SHA-256 of whitespace-
-normalized text — any edit needs a fresh review). `blocked` and `incomplete`
-need `writerOverride` with the author's own reason, stored on the review and
-shown back; `flagged` saves, with every FLAG listed in the result. The REST
+refused if the review belongs to another book, or if the text differs from
+what was reviewed (SHA-256 of whitespace-normalized text — any edit needs a
+review of the final text; `previousReviewId` makes that a re-check of the
+changed paragraphs only). `blocked`, `incomplete` and `pending` are released
+by `writerOverride`: the author's words, quoted (e.g. "save it anyway"), no
+reason required (author's decision, 5 Dec), stored on the review with the
+BLOCKs it overrode; `flagged` saves, with every FLAG listed in the result. The REST
 `POST /manuscript/save-scene` (the frontend's writer-confirmed save) is not
 gated. Tool-schema change: already-connected MCP clients must remove and
 re-add the connector (LEARNINGS 2026-10-01).
+
+**Gatekeeper by default, craft on request (author's decision, 5 Dec).** The
+first week of real use (46 reviews, ch 594-609) ran 326 reviewer subagents:
+about 7 on every card and chapter and again after every edit. Every one of the
+23 BLOCKs came from the gatekeeper; the craft reviewers mostly passed (werewolf
+genre 28 of 29, romance craft 43 of 46) and the heat reviewer was triggered 21
+times by its keyword gate on chapters with no sex in them, answering n_a every
+time. So:
+- `request_reviews` / `request_planning_reviews` take `skills` (`onlySkills`
+  in the service). Omitted = `DEFAULT_REVIEW_SKILLS`: the gatekeeper, or the
+  fidelity reviewer on a translation book. Craft reviewers run only when the
+  author names them; unrequested ones get a "Not requested" item.
+- **Re-review after fixes** (`previousReviewId`): the new brief carries the
+  previous review's BLOCK/FLAG findings and only the paragraphs that changed
+  (`diffParagraphs`; removed paragraphs listed too), and the reviewer judges
+  only those. The full new text is still what is hashed and quote-checked.
+  Refused if nothing changed or the previous review is another book, chapter
+  or target type.
+- **Free pre-check** (`src/skills/precheck.ts`) before any reviewer launches:
+  chapter length 800-1,300, POV name alone on the first line, closing `* * *`,
+  the open-and-close-mouth pattern, "put/laid a hand on", dashes outside
+  cut-off dialogue. Each check runs only if the book has a ruling that asks
+  for it (matched on the ruling text), so no book is held to a rule it
+  doesn't have. Problems refuse the review (`PrecheckError`; REST 422 with
+  `precheck`), unless `acceptPrecheck` carries the author's words.
+  `PRECHECK=off` disables it.
+- A brief is validated against the criterion ids it was issued with
+  (`brief.criterionIds`), so a rubric change never strands a pending reviewer.
+
+**Craft skills are Claude's own writing guides too** (`src/skills/guides.ts`,
+author's decision 5 Dec: "a skill available to Claude itself, rather than just
+checkers ... except Gatekeeper ... forced to use any skill it needs based on
+what it's about to write"). `renderGuide` turns a skill's rubric and criteria
+into a writer-facing guide (or uses its optional `guide` field), so the
+standard Claude writes to is the one its reviewer applies. MCP
+`list_craft_skills { text? }` and `get_craft_skill { bookId, skill }` (the
+gatekeeper is not loadable); `GET /api/v1/craft-skills[/:key]` shows the
+author exactly what Claude is given. Loads are logged in `manuscript_reads`
+(tool `get_craft_skill`, filtered out of the manuscript-first and workflow
+counts). `record_prompt_approval` (action card), `generate_prose_direct`
+(beat) and `start_scene_draft_session` (session) refuse until every guide the
+text requires was loaded in the last 6 hours. `requiredGuides` decides from
+the text: anti-slop and fiction fundamentals always; serial pull for a card or
+session; werewolf genre, romance craft, secrets and reveals when their
+vocabulary appears; smut when `hasSexualContent` (explicit terms only,
+negation-aware: "No sex in this chapter" doesn't count). Same limit as the
+manuscript-first gate: it proves the guide was loaded, not followed.
+`CRAFT_SKILLS_GATE=off` disables it.
 
 **Translation books** (a `translation_of` row in `book_links`, from = the
 translation, to = the original): `request_reviews` runs ONE reviewer,

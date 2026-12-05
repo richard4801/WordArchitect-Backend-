@@ -8,6 +8,7 @@ import { getBookFacts } from "./bookFacts.js";
 import { scanForSlop, countWords, type SlopScanResult } from "../skills/antiSlopScan.js";
 import { SKILLS, getSkill, skillAppliesTo, MARKET_STALE_AFTER_DAYS } from "../skills/registry.js";
 import { listBookRulings, formatRulings } from "./bookRulings.js";
+import { runPrecheck, describePrecheck, isPrecheckEnabled, type PrecheckProblem } from "../skills/precheck.js";
 import type {
   CriterionVerdict,
   Finding,
@@ -255,7 +256,8 @@ export function buildSkillBlock(skill: SkillDefinition, rubricText: string, dete
   return parts.join("\n");
 }
 
-export function submissionInstructions(skill: SkillDefinition): string {
+export function submissionInstructions(fullSkill: SkillDefinition, criterionIds?: string[]): string {
+  const skill = criterionIds?.length ? { ...fullSkill, criteria: fullSkill.criteria.filter((c) => criterionIds.includes(c.id)) } : fullSkill;
   const ids = skill.criteria.map((c) => c.id).join(", ");
   const sourced = skill.criteria.filter((c) => c.requiresSource).map((c) => c.id);
   const sourceLine = sourced.length
@@ -356,14 +358,41 @@ export interface RequestReviewsParams {
   planningUnit?: string | null;
   planningStage?: RealPlanningStage | null;
   extraContext?: string | undefined;
-  onlySkills?: SkillKey[];
+  // Which reviewers to run. Omitted = DEFAULT_REVIEW_SKILLS (the gatekeeper,
+  // or the fidelity reviewer on a translation book). The craft reviewers run
+  // only when the author asks for them by name (author's decision, 5 Dec).
+  onlySkills?: SkillKey[] | undefined;
+  // Re-review after fixes: the previous review of this chapter. The new
+  // brief tells the reviewer which paragraphs changed and what the previous
+  // review found, and to judge only those paragraphs.
+  previousReviewId?: string | null | undefined;
+  // The author's words accepting what the free pre-check found (e.g. "keep
+  // it short, it's a split chapter"). Without it, pre-check problems refuse
+  // the review before any reviewer is launched.
+  acceptPrecheck?: string | null | undefined;
 }
+
+export class PrecheckError extends Error {
+  constructor(public problems: PrecheckProblem[]) {
+    super(
+      `Not reviewed yet: the free pre-check found problems with the author's rulings, so no reviewer was launched (fixing these first saves a review round):\n${describePrecheck(problems)}\n\nFix them and call request_reviews again, or, if the author tells you to keep them, pass acceptPrecheck with their words, quoted.`
+    );
+  }
+}
+
+// Reviewers that run when nobody names any: the gatekeeper on every gate
+// (it guards against contradictions), and on a translation book the fidelity
+// reviewer instead (translation_fidelity is the only one that applies there).
+export const DEFAULT_REVIEW_SKILLS: SkillKey[] = ["gatekeeper", "translation_fidelity"];
 
 export interface RequestReviewsDeps {
   store?: ReviewStore;
   pack?: ContextPack | null;
   // The author's rulings, formatted; fetched from book_rulings when omitted.
   rulings?: string;
+  // The rulings' raw texts, for the free pre-check (tests pass these with
+  // rulings; fetched alongside them otherwise).
+  rulingTexts?: string[];
   resolveRubric?: (skill: SkillDefinition, bookId: string, stage: RealPlanningStage | "prose") => Promise<{ rubric: string; source: "built_in" | "agent_prompts"; version?: number }>;
   // Translation books: the book this one translates, or null. Defaults to the
   // book_links lookup; injectable so tests need no database.
@@ -424,6 +453,72 @@ export interface RequestedReview {
   launches: { skill: SkillKey; title: string; briefId: string; prompt: string }[];
 }
 
+// ---------------------------------------------------------------------------
+// Re-review of changed paragraphs only (author's decision, 5 Dec): after fixes,
+// the reviewer is told exactly which paragraphs changed and what the previous
+// review found, and judges only those paragraphs. The whole new text is still
+// what gets hashed and quote-checked, so the save gate is unchanged.
+// ---------------------------------------------------------------------------
+
+export interface ReviewDelta {
+  previousReviewId: string;
+  changed: string[];
+  removed: string[];
+  previousFindings: string[];
+}
+
+export function splitParagraphs(text: string): string[] {
+  return text
+    .replace(/\r\n/g, "\n")
+    .split(/\n\s*\n|\n/)
+    .map((p) => p.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+}
+
+export function diffParagraphs(oldText: string, newText: string): { changed: string[]; removed: string[] } {
+  const before = new Set(splitParagraphs(oldText));
+  const after = splitParagraphs(newText);
+  const afterSet = new Set(after);
+  return { changed: after.filter((p) => !before.has(p)), removed: [...before].filter((p) => !afterSet.has(p)) };
+}
+
+async function buildReviewDelta(params: RequestReviewsParams, store: ReviewStore): Promise<ReviewDelta> {
+  const id = params.previousReviewId!;
+  let prev: SkillReviewRow;
+  let items: ReviewItemRow[];
+  try {
+    ({ review: prev, items } = await getSkillReview(id, { store }));
+  } catch (err) {
+    throw new Error(`previousReviewId: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (prev.book_id !== params.bookId) throw new Error("previousReviewId belongs to a different book.");
+  if (prev.target_type !== params.targetType) throw new Error(`previousReviewId is a ${prev.target_type} review; this is a ${params.targetType}.`);
+  if ((prev.chapter_number ?? null) !== (params.chapterNumber ?? null)) throw new Error(`previousReviewId is for chapter ${prev.chapter_number}, not ${params.chapterNumber}.`);
+  if (!prev.reviewed_text) throw new Error("previousReviewId has no stored text to compare against; request a full review.");
+  const { changed, removed } = diffParagraphs(prev.reviewed_text, params.text);
+  const previousFindings = items.flatMap((i) =>
+    (i.verdict?.findings ?? []).filter((f) => f.level !== "NOTE").map((f) => `${f.level} [${f.criterionId}] "${f.evidence}": ${f.problem} (fix: ${f.fix})`)
+  );
+  return { previousReviewId: id, changed, removed, previousFindings };
+}
+
+export function buildDeltaBlock(delta: ReviewDelta): string {
+  const parts = [
+    `# RE-REVIEW AFTER FIXES (previous review ${delta.previousReviewId})`,
+    "The rest of this text already passed the previous review. Judge ONLY the changed paragraphs below: whether each previous finding is now fixed, and whether the edits introduced a new problem (including a contradiction with the manuscript or with the unchanged text around them). Answer every criterion about the changed paragraphs only: met if they are fine, n_a if a criterion has nothing to do with them. Quote evidence from the changed paragraphs.",
+    "",
+    "## What the previous review found",
+    delta.previousFindings.length ? delta.previousFindings.map((f) => `- ${f}`).join("\n") : "(no BLOCK or FLAG findings)",
+    "",
+    "## Changed or added paragraphs (judge these)",
+    delta.changed.length ? delta.changed.map((p, n) => `[${n + 1}] ${p}`).join("\n\n") : "(none: paragraphs were only removed)",
+  ];
+  if (delta.removed.length) {
+    parts.push("", "## Paragraphs removed since the previous review (check nothing in the text still depends on them)", delta.removed.map((p) => `- ${p}`).join("\n"));
+  }
+  return parts.join("\n");
+}
+
 export async function requestReviews(params: RequestReviewsParams, deps: RequestReviewsDeps = {}): Promise<RequestedReview> {
   const text = params.text ?? "";
   if (!text.trim()) throw new Error("text is required and must not be empty.");
@@ -435,9 +530,12 @@ export async function requestReviews(params: RequestReviewsParams, deps: Request
   const builtPack =
     deps.pack !== undefined ? deps.pack : params.targetType === "planning_unit" ? null : await buildContextPack(params.bookId, text, chapterNumber);
   let rulings = deps.rulings;
+  let rulingTexts = deps.rulingTexts ?? [];
   if (rulings === undefined) {
     try {
-      rulings = formatRulings(await listBookRulings(params.bookId));
+      const list = await listBookRulings(params.bookId);
+      rulings = formatRulings(list);
+      rulingTexts = deps.rulingTexts ?? list.map((r) => r.ruling);
     } catch (err) {
       // Rulings missing (e.g. migration 036 not run yet) must not stop a review.
       console.error("could not load book rulings:", err);
@@ -450,6 +548,11 @@ export async function requestReviews(params: RequestReviewsParams, deps: Request
       ? { highestChapter: null, narration: null, pinnedNotes: "", codex: "", thinCodex: [], previousChapterTail: null, chapterBeats: "", rulings }
       : null;
   const slopScan = scanForSlop(text);
+
+  if (isPrecheckEnabled() && !params.acceptPrecheck?.trim()) {
+    const problems = runPrecheck(text, params.targetType, rulingTexts);
+    if (problems.length) throw new PrecheckError(problems);
+  }
 
   // Translation books get the fidelity reviewer only, with the source chapter.
   let translation: TranslationSource | null = null;
@@ -469,9 +572,16 @@ export async function requestReviews(params: RequestReviewsParams, deps: Request
     }
   }
 
+  let delta: ReviewDelta | null = null;
+  if (params.previousReviewId) {
+    delta = await buildReviewDelta(params, store);
+    if (!delta.changed.length && !delta.removed.length) {
+      throw new Error(`Nothing changed since review ${params.previousReviewId}: no paragraph was added, edited or removed. Use that review's id.`);
+    }
+  }
+
   const newItems: NewItem[] = [];
   for (const skill of SKILLS) {
-    if (params.onlySkills && !params.onlySkills.includes(skill.key)) continue;
     const base = { skill: skill.key, review_id: "" };
     if (skill.key === "translation_fidelity" && !translation) {
       newItems.push({ ...base, status: "not_applicable", brief: emptyBrief(skill), reason: "Not a translation book (no translation_of link)." });
@@ -484,6 +594,11 @@ export async function requestReviews(params: RequestReviewsParams, deps: Request
         brief: emptyBrief(skill),
         reason: "Translation book: only fidelity to the source chapter is reviewed. Craft is the source's, and a translator may not change it.",
       });
+      continue;
+    }
+    const requested = params.onlySkills ?? DEFAULT_REVIEW_SKILLS;
+    if (!requested.includes(skill.key)) {
+      newItems.push({ ...base, status: "not_applicable", brief: emptyBrief(skill), reason: "Not requested. Craft reviewers run only when the author asks for them by name." });
       continue;
     }
     if (!skillAppliesTo(skill, params.targetType, stage)) {
@@ -524,7 +639,7 @@ export async function requestReviews(params: RequestReviewsParams, deps: Request
     results: [],
     cost_usd: 0,
     reviewed_text: text,
-    context_pack: { ...(pack ?? {}), extraContext: extraContext ?? null },
+    context_pack: { ...(pack ?? {}), extraContext: extraContext ?? null, delta },
   });
   const items = await store.insertItems(newItems.map((i) => ({ ...i, review_id: review.id })));
   const launches = items
@@ -552,7 +667,7 @@ export async function getReviewBrief(briefId: string, deps: { store?: ReviewStor
   if (item.status === "not_applicable") throw new Error(`This skill does not apply to this text (${item.reason ?? "no reason recorded"}); there is nothing to review.`);
   if (item.status !== "pending") throw new Error(`This review already has a final verdict (${item.status}); it can't be reviewed again. Request a new review for new text.`);
   const review = await store.getReview(item.review_id);
-  const pack = (review.context_pack ?? null) as (ContextPack & { extraContext?: string | null }) | null;
+  const pack = (review.context_pack ?? null) as (ContextPack & { extraContext?: string | null; delta?: ReviewDelta | null }) | null;
   const shared = buildSharedBlock({
     targetType: review.target_type,
     chapterNumber: review.chapter_number,
@@ -560,7 +675,11 @@ export async function getReviewBrief(briefId: string, deps: { store?: ReviewStor
     extraContext: pack?.extraContext ?? undefined,
     text: review.reviewed_text ?? "",
   });
-  return [`briefId: ${item.id}`, "", shared, "", item.brief.skillBlock, "", submissionInstructions(skill)].join("\n");
+  const deltaBlock = pack?.delta ? buildDeltaBlock(pack.delta) : "";
+  const parts = [`briefId: ${item.id}`, "", shared];
+  if (deltaBlock) parts.push("", deltaBlock);
+  parts.push("", item.brief.skillBlock, "", submissionInstructions(skill, item.brief.criterionIds));
+  return parts.join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -602,7 +721,10 @@ export type ValidationResult =
   | { ok: true; verdict: SubmittedVerdict; status: Exclude<ReviewItemStatus, "pending" | "not_applicable"> }
   | { ok: false; errors: string[] };
 
-export function validateSubmission(skill: SkillDefinition, raw: unknown, reviewedText: string): ValidationResult {
+export function validateSubmission(fullSkill: SkillDefinition, raw: unknown, reviewedText: string, criterionIds?: string[]): ValidationResult {
+  // A brief lists the criteria it was issued with; a rubric change after it
+  // was issued must not ask its reviewer for criteria it was never shown.
+  const skill = criterionIds?.length ? { ...fullSkill, criteria: fullSkill.criteria.filter((c) => criterionIds.includes(c.id)) } : fullSkill;
   const body = (typeof raw === "string" ? safeJson(raw) : raw) as Record<string, unknown> | undefined;
   if (!body || typeof body !== "object") return { ok: false, errors: ["The verdict is not a JSON object."] };
   if (!Array.isArray(body.criteria)) return { ok: false, errors: ['The verdict has no "criteria" array.'] };
@@ -762,7 +884,7 @@ export async function submitReviewVerdict(
     return { accepted: true, item: updated, overall: await refreshOverall(review.id, store) };
   }
 
-  let result = validateSubmission(skill, raw, review.reviewed_text ?? "");
+  let result = validateSubmission(skill, raw, review.reviewed_text ?? "", item.brief.criterionIds);
   if (result.ok) {
     const sourceErrors = await verifySources(result.verdict, review.book_id, fetchChapter);
     if (sourceErrors.length) result = { ok: false, errors: sourceErrors };
@@ -878,21 +1000,25 @@ export async function checkReviewForAcceptance(
   const flags = items.flatMap((i) => (i.verdict?.findings ?? []).filter((f) => f.level === "FLAG").map((f) => `${i.brief.title}: [${f.criterionId}] ${f.problem}`));
   const flagNote = flags.length ? ` FLAGs to show the author (not blocking): ${flags.join("; ")}.` : "";
 
-  if (overall === "pending") {
-    const pending = items.filter((i) => i.status === "pending");
-    throw new SkillReviewGateError(
-      `Not saved: ${pending.length} review(s) have no verdict yet: ${pending.map((i) => `${i.brief.title} (briefId ${i.id})`).join(", ")}. Launch a subagent for each with its launch prompt from request_reviews and wait for it to submit.`
-    );
-  }
+  const blocks = items.flatMap((i) => (i.verdict?.findings ?? []).filter((f) => f.level === "BLOCK").map((f) => `${i.brief.title}: [${f.criterionId}] ${f.problem}`));
   if (overall === "passed" || overall === "flagged") {
     return { review, overridden: false, note: `Skill review ${review.id}: ${overall}.${flagNote}` };
   }
-  const reason = params.writerOverride?.trim();
-  if (!reason) {
+  // The author's word is enough (author's decision, 5 Dec): no reason is
+  // required, only their instruction, quoted. It covers a BLOCK, a reviewer
+  // that refused or failed, and a reviewer that never answered.
+  const words = params.writerOverride?.trim();
+  if (!words) {
+    const pending = items.filter((i) => i.status === "pending");
+    const what =
+      overall === "pending"
+        ? `${pending.length} review(s) have no verdict yet: ${pending.map((i) => `${i.brief.title} (briefId ${i.id})`).join(", ")}. Launch a subagent for each with its launch prompt from request_reviews and wait for it to submit.`
+        : `the skill review is ${overall.toUpperCase()}.\n${describeReview(review, items)}`;
     throw new SkillReviewGateError(
-      `Not saved: the skill review is ${overall.toUpperCase()}.\n${describeReview(review, items)}\n\nShow this to the author. Either fix the text and request a new review, or, only if the author decides to keep it, call this again with writerOverride set to the author's reason in their own words. The override is stored and shown to the author.`
+      `Not saved: ${what}\n\nShow this to the author. If they tell you to save anyway, call this again with writerOverride set to their words, quoted exactly (e.g. "save it anyway"). No reason is needed; never write an override the author didn't give.`
     );
   }
-  await store.updateReview(review.id, { override_reason: reason, overridden_at: new Date().toISOString() });
-  return { review, overridden: true, note: `Saved OVER a ${overall} skill review; author override recorded: "${reason}".${flagNote}` };
+  await store.updateReview(review.id, { override_reason: words, overridden_at: new Date().toISOString() });
+  const overrode = overall === "pending" ? "reviewers that had not answered" : blocks.length ? `${blocks.length} BLOCK(s): ${blocks.join("; ")}` : `an ${overall} review`;
+  return { review, overridden: true, note: `Saved on the author's word ("${words}") over ${overrode}.${flagNote}` };
 }

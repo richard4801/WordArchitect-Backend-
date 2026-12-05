@@ -11,7 +11,7 @@
 // here: they are data in book_rulings, shown to every reviewer.
 // Bump PROCESS_VERSION whenever any of this changes.
 
-export const PROCESS_VERSION = "2026-11-26.1";
+export const PROCESS_VERSION = "2026-12-05.1";
 
 export interface ProcessStep {
   n: number;
@@ -29,7 +29,8 @@ export const ROLES: { party: string; role: string }[] = [
   { party: "The author", role: "Author and final authority. Gives the plot and rulings, approves cards and Hanami prompts (\"Go\"), comments on drafts, edits directly, and says when to save." },
   { party: "Claude (the drafting session)", role: "Researches the manuscript, builds the card, writes the Hanami prompts, sends them one beat at a time, corrects what comes back, assembles the chapter, answers comments, and saves with a ledger note." },
   { party: "Hanami", role: "The prose model behind generate_prose_direct (Sao10K-L3.1-70B-Hanami-x1 on Infermatic). Writes the first draft of every passage from the prompts it is given. Stateless: it remembers nothing between calls." },
-  { party: "Reviewer subagents", role: "Independent reviewers (the gatekeeper and the craft skills), each a subagent the drafting Claude launches but does not control. Each fetches its own brief from the backend and submits a verdict the backend validates." },
+  { party: "Reviewer subagents", role: "Independent reviewers, each a subagent the drafting Claude launches but does not control. The gatekeeper runs at every gate (card and prose); the craft reviewers run only when the author asks for one by name. Each fetches its own brief from the backend and submits a verdict the backend validates." },
+  { party: "Craft skills", role: "The same standards as the craft reviewers, written for the writer: Claude loads the ones the work calls for (get_craft_skill) and writes the card, the prompts and the corrections by them. The backend decides which are required from the text itself." },
   { party: "WordArchitect (the backend)", role: "Holds the manuscript, Codex, notes, rulings and draft sessions; runs Hanami calls; enforces banned terms (Ghost Editor), the narration switch, the manuscript-first gate, the recorded Go and the review gate." },
 ];
 
@@ -65,19 +66,19 @@ export const STEPS: ProcessStep[] = [
     n: 4,
     id: "card",
     title: "Beat card (MOMENT pattern)",
-    rule: "POV, time, place, who is present, who is off the page, likely length, the hard facts Hanami must hold, the moments M1, M2, ... in order, the card's own rules, and the items still open. The card is for the author and for Claude; Hanami never sees it, only prompts built from it.",
-    source: "Process, 26 Nov",
-    tools: [],
-    enforced: "",
+    rule: "Load the craft skills the chapter calls for first (list_craft_skills with the planned content names them; get_craft_skill loads each) and build the card by them. POV, time, place, who is present, who is off the page, likely length, the hard facts Hanami must hold, the moments M1, M2, ... in order, the card's own rules, and the items still open. The card is for the author and for Claude; Hanami never sees it, only prompts built from it.",
+    source: "Process, 26 Nov; craft skills as Claude's own (author, 5 Dec)",
+    tools: ["list_craft_skills", "get_craft_skill"],
+    enforced: "record_prompt_approval, generate_prose_direct and start_scene_draft_session refuse until every craft skill the text calls for (decided from the text: anti-slop and fundamentals always; smut when there is sexual content; werewolf genre, romance craft, secrets and reveals, serial pull when the text involves them) was loaded in the last 6 hours.",
   },
   {
     n: 5,
     id: "card_review",
-    title: "Reviewers on the card",
-    rule: "Call request_reviews with targetType beat_card and the chapter number, then launch one subagent per launch prompt. Apply the fixes to the card and report each one to the author.",
-    source: "Process, 26 Nov; reviewers run as subagents (author, 26 Nov)",
+    title: "Gatekeeper on the card",
+    rule: "Call request_reviews with targetType beat_card and the chapter number; by default only the gatekeeper runs. Add a craft reviewer only when the author asks for it by name (skills). Launch one subagent per launch prompt. Apply the fixes to the card and report each one to the author. To re-check after fixes, pass previousReviewId: only the changed paragraphs are reviewed.",
+    source: "Process, 26 Nov; gatekeeper-only by default (author, 5 Dec)",
     tools: ["request_reviews", "get_skill_review"],
-    enforced: "record_prompt_approval refuses without a completed beat_card review for the chapter (a BLOCK or incomplete review needs the author's override reason).",
+    enforced: "record_prompt_approval refuses without a beat_card review for the chapter; a BLOCKED, incomplete or unfinished review goes ahead only on the author's words, quoted (writerOverride; no reason needed).",
   },
   {
     n: 6,
@@ -118,11 +119,11 @@ export const STEPS: ProcessStep[] = [
   {
     n: 10,
     id: "prose_review",
-    title: "Reviewers on the prose",
-    rule: "Call request_reviews with targetType prose_chapter (or prose_scene) on the exact assembled text and launch one subagent per launch prompt. Apply the fixes and report them. Any edit after a review needs a fresh review of the final text.",
+    title: "Gatekeeper on the prose",
+    rule: "Call request_reviews with targetType prose_chapter (or prose_scene) on the exact assembled text; by default only the gatekeeper runs, plus any craft reviewer the author asks for by name. A free pre-check on the author's mechanical rulings (length, POV first line, * * *, banned patterns, dashes) runs first and refuses before any reviewer is launched: fix what it finds, or pass acceptPrecheck with the author's words. Apply the gatekeeper's fixes and report them. After an edit, re-check with previousReviewId: only the changed paragraphs are reviewed.",
     source: "Process, 26 Nov",
     tools: ["request_reviews", "get_skill_review"],
-    enforced: "save_manuscript_scene requires skillReviewId for the exact text being saved (content hash).",
+    enforced: "save_manuscript_scene requires skillReviewId for the exact text being saved (content hash). Only the gatekeeper can BLOCK, and only on a hard contradiction with the manuscript or a broken story ruling; style rulings and prose problems are FLAGs.",
   },
   {
     n: 11,
@@ -140,7 +141,7 @@ export const STEPS: ProcessStep[] = [
     rule: "Check the chapter slot is empty (get_manuscript_chapter), give it a specific title (never a generic one), put the POV name on the first line and end with * * *. Save, write a pinned ledger note that includes the TIMING, then finish the draft session.",
     source: "Author rules",
     tools: ["get_manuscript_chapter", "save_manuscript_scene", "create_note", "finish_scene_draft_session"],
-    enforced: "save_manuscript_scene refuses while a review is pending, if the text differs from what was reviewed, or on a BLOCKED/incomplete review without the author's override reason.",
+    enforced: "save_manuscript_scene refuses if the text differs from what was reviewed, and on a BLOCKED, incomplete or unfinished review until the author says to save anyway: pass their words, quoted, as writerOverride (no reason needed).",
   },
 ];
 
@@ -221,6 +222,7 @@ export const CORRECTIONS: string[] = [
   "The gatekeeper and the craft skills now run as backend-defined reviewers: request_reviews returns one launch prompt per skill; launch one subagent per prompt; each subagent calls get_review_brief and submit_review_verdict itself.",
   "Banned terms are fixed sentence by sentence by a backend editor (Ghost Editor) before the text reaches you; the response says what it changed and warns about anything it couldn't fix.",
   "Every Hanami call needs a recorded Go (record_prompt_approval) and every save needs a review of the exact text.",
+  "5 Dec: only the gatekeeper runs by default; craft reviewers run when the author names them; the author's words alone override a block; re-reviews after fixes cover only the changed paragraphs; a free pre-check runs first; story rulings can BLOCK, style rulings only FLAG; the craft skills are Claude's own writing guides, loaded before writing; the heat skill is renamed smut.",
 ];
 
 export const LIMITS: string[] = [

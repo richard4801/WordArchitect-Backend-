@@ -25,7 +25,8 @@ ${steps}
 Non-negotiable:
 - The manuscript is the source of truth. Query it (search_manuscript, get_manuscript_chapter, get_codex_entry) on every name and thing mentioned before acting or answering; a name missing from the Codex is looked up in the manuscript. Action tools refuse until every name has a lookup.
 - Nothing goes to Hanami until the author has seen the exact prompts and said Go; record it with record_prompt_approval (their words, quoted) and pass approvalId to generate_prose_direct. One beat per call.
-- Reviews are run by subagents you launch, never by you: request_reviews returns one launch prompt per reviewer; spawn one subagent per prompt and do not edit what they are given. Saving needs a review of the exact final text.
+- Before you build a card or write prompts, load the craft skills the work calls for (get_craft_skill; list_craft_skills tells you which) and write by them. The drafting tools refuse until they're loaded.
+- Reviews are run by subagents you launch, never by you. By default request_reviews runs only the gatekeeper; add a craft reviewer only when the author names it. Spawn one subagent per launch prompt and do not edit what they are given. After fixes, re-check with previousReviewId (only changed paragraphs). Saving needs a review of the exact final text; a block is released only by the author's words, quoted.
 - The book's rulings (list_book_rulings) outrank every craft rule. Report every change you make to Hanami's text.`;
 }
 
@@ -37,7 +38,7 @@ export function renderProcessMarkdown(): string {
   ).join("\n\n");
   const kinds = CORRECTION_KINDS.map((k) => `| ${k.kind} | ${k.when} |`).join("\n");
   const behaviour = HANAMI_BEHAVIOUR.map((b) => `| ${b.behaviour} | ${b.response} |`).join("\n");
-  const reviewers = SKILLS.map((s) => `| ${s.title} | \`${s.key}\` | ${s.maxLevel} |`).join("\n");
+  const reviewers = SKILLS.map((s) => `| ${s.title} | \`${s.key}\` | ${s.key === "gatekeeper" ? "every gate" : s.key === "translation_fidelity" ? "every gate, translation books only" : "when the author asks"} | ${s.maxLevel} |`).join("\n");
   return `# How Claude drafts chapters with Hanami (process v${PROCESS_VERSION})
 
 Served by the WordArchitect backend from one source (\`src/process/drafting.ts\`). The MCP connect instructions, the \`get_drafting_process\` tool, this document and the downloadable skill files are all rendered from it.
@@ -78,10 +79,10 @@ ${behaviour}
 
 ## 6. The reviewers
 
-\`request_reviews\` picks the reviewers that apply to the target (stage table) and returns a launch prompt for each. Only the gatekeeper can BLOCK (hard contradictions with the manuscript, a core prose failure, a broken author ruling); every other finding is a FLAG (shown, stored, not blocking) or a NOTE.
+\`request_reviews\` runs the gatekeeper by default and a craft reviewer only when the author asks for it by name (\`skills\`), and returns a launch prompt for each. Only the gatekeeper can BLOCK, and only on a hard contradiction with the manuscript or a broken story ruling; every other finding is a FLAG (shown, stored, not blocking) or a NOTE. A block is released by the author's words, quoted. The craft skills are also Claude's own writing guides (\`get_craft_skill\`).
 
-| Reviewer | Key | Highest level |
-| --- | --- | --- |
+| Reviewer | Key | Runs | Highest level |
+| --- | --- | --- | --- |
 ${reviewers}
 
 ## 7. Craft rules applied to every call and fix
@@ -139,18 +140,18 @@ ${renderInstructions()}
   {
     name: "story-concept-gatekeeper",
     description:
-      "Run every beat card, outline and drafted chapter for a WordArchitect book through the backend's independent reviewers (the gatekeeper's continuity and line audit plus the craft skills), each run by a separate subagent, before presenting it to the author.",
+      "Run every beat card and drafted chapter for a WordArchitect book through the backend's gatekeeper (continuity and the author's rulings), run by a separate subagent, before presenting it to the author; add a craft reviewer only when the author asks for one by name.",
     render() {
       return `${frontMatter(this.name, this.description)}
 # Gatekeeper and craft reviewers (launcher)
 
 The gatekeeper now lives in the WordArchitect backend, alongside the craft reviewers. The backend writes each reviewer's brief and checks its verdict; you only launch them.
 
-1. Call \`request_reviews\` with \`{ userId, bookId, text, targetType, chapterNumber }\`. targetType is \`beat_card\` for a card, \`prose_scene\` or \`prose_chapter\` for assembled prose, \`prose_fragment\` for a short passage. For a Planning Engine unit use \`request_planning_reviews { userId, runId }\`.
+1. Call \`request_reviews\` with \`{ userId, bookId, text, targetType, chapterNumber }\`. targetType is \`beat_card\` for a card, \`prose_scene\` or \`prose_chapter\` for assembled prose, \`prose_fragment\` for a short passage. By default only the gatekeeper runs. Add craft reviewers in \`skills\` only when the author asks for them by name. After fixing what a review found, pass \`previousReviewId\` so only the changed paragraphs are re-checked. For a Planning Engine unit use \`request_planning_reviews { userId, runId }\`.
 2. For EACH launch prompt it returns, spawn one subagent (Opus) and give it that prompt exactly as returned. Do not add to it, summarise it or answer for it. Launch them in parallel.
 3. Each subagent calls \`get_review_brief\` and \`submit_review_verdict\` itself. When they are done, call \`get_skill_review { reviewId }\`.
 4. Show the author every BLOCK and FLAG. Apply the fixes the author agrees with, and review the final text again before saving (the save checks the text matches what was reviewed).
-5. A BLOCK stops the save. Only the author can override it, with their reason in their own words (\`writerOverride\`).
+5. A BLOCK stops the save. Only the author can release it: when they tell you to save anyway, pass their words, quoted, as \`writerOverride\`. No reason is needed.
 
 Never review the work yourself in place of a subagent, and never submit a verdict yourself.
 `;

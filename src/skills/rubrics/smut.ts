@@ -1,13 +1,14 @@
 import type { SkillDefinition } from "../types.js";
 
-// Skill 03, distilled from docs/skill-research/03_erotic-high-heat.md. Only the
+// Skill 03, "smut" (renamed from "heat" on 5 Dec at the author's request:
+// "heat" read as sanitised). Distilled from docs/skill-research/03_erotic-high-heat.md. Only the
 // portable craft and reader findings are kept; the brief's chapter-specific
 // advice for another book is deliberately not carried over. The
 // backend applies the "only when intimate" gate itself, so no gate here.
-export const eroticHeatSkill: SkillDefinition = {
-  key: "erotic_heat",
-  role: "skill_erotic_heat",
-  title: "Heat scenes (intimate scenes only)",
+export const smutSkill: SkillDefinition = {
+  key: "smut",
+  role: "skill_smut",
+  title: "Smut (sex scenes)",
   priority: 5,
   proseTargets: ["beat_card", "prose_fragment", "prose_scene", "prose_chapter"],
   planningStages: ["part_beats", "hook_chapters_outline"],
@@ -23,7 +24,7 @@ Size difference done well is the man dangerous to everyone making himself carefu
 
 Being direct means three things: the act finishes on the page, someone says the true thing out loud, and the next chapter shows what it cost. Stand-ins (a growled "Mine", growling, darkening eyes) are what a scene reaches for when nobody is saying the true thing. Dirty talk is characterisation; when she answers a word, the next heat scene must answer her answer.
 
-In a plan (beat card, outline), judge whether the beat names the turn, the cost of each step and who says what. On the page, judge what actually happens. You judge craft only: never write explicit prose in a fix, and never propose showing a sexual assault as a fix.`,
+In a plan (beat card, outline), judge whether the beat names the turn, the cost of each step and who says what. On the page, judge what actually happens. Never propose showing a sexual assault being carried out as a fix (the author's standing ruling).`,
   criteria: [
     { id: "EH1", title: "The scene turns", check: "Can you name the scene's goal, its conflict and what is different between the two people at the end (terms, power, knowledge)? not_met if the heat changes nothing. n_a if no intimate content." },
     { id: "EH2", title: "Escalation that costs", check: "Does each physical step pair with a new cost (an admission, pride, privacy, rank) rather than simply more acts? n_a if no intimate content or a single fragment with one step." },

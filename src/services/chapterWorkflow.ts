@@ -128,7 +128,7 @@ export async function gatherWorkflowFacts(bookId: string, chapterNumber: number)
   const supabase = getSupabaseClient();
   const since = new Date(Date.now() - READ_WINDOW_HOURS * 3600_000).toISOString();
   const [reads, reviews, approvals, sessions, chapter] = await Promise.all([
-    supabase.from("manuscript_reads").select("id", { count: "exact", head: true }).eq("book_id", bookId).gte("created_at", since),
+    supabase.from("manuscript_reads").select("id", { count: "exact", head: true }).eq("book_id", bookId).neq("tool", "get_craft_skill").gte("created_at", since),
     supabase
       .from("skill_reviews")
       .select("id, overall_status, override_reason, target_type, created_at")

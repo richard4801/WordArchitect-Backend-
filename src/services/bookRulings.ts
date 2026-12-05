@@ -47,6 +47,15 @@ export async function retireBookRuling(id: string): Promise<void> {
   if (error) throw new Error(`Failed to retire book ruling: ${error.message}`);
 }
 
+// Story rulings (category "ruling") and style rulings (everything else) are
+// listed apart: only a broken story ruling can BLOCK (gatekeeper GK14); a
+// broken style ruling is a FLAG (GK17). Author's decision, 5 Dec.
 export function formatRulings(rulings: Pick<BookRuling, "ruling" | "category" | "source">[]): string {
-  return rulings.map((r) => `- [${r.category}] ${r.ruling}${r.source ? ` (${r.source})` : ""}`).join("\n");
+  const line = (r: Pick<BookRuling, "ruling" | "category" | "source">) => `- [${r.category}] ${r.ruling}${r.source ? ` (${r.source})` : ""}`;
+  const story = rulings.filter((r) => r.category === "ruling");
+  const style = rulings.filter((r) => r.category !== "ruling");
+  const parts: string[] = [];
+  if (story.length) parts.push("Story rulings (breaking one can BLOCK):", ...story.map(line));
+  if (style.length) parts.push(...(story.length ? [""] : []), "Style, voice and banned-pattern rulings (breaking one is a FLAG):", ...style.map(line));
+  return parts.join("\n");
 }

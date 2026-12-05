@@ -15,6 +15,8 @@ import type { ReviewStore } from "../src/services/skillReview.js";
 import { STEPS, PROCESS_VERSION } from "../src/process/drafting.js";
 import { renderInstructions, renderProcessMarkdown, SKILL_FILES } from "../src/process/render.js";
 import type { ReviewItemRow, SkillReviewRow } from "../src/skills/types.js";
+import { requiredGuides, craftSkillsRefusal, renderGuide, CRAFT_SKILL_KEYS } from "../src/skills/guides.js";
+import { SKILLS } from "../src/skills/registry.js";
 
 let passed = 0;
 async function test(name: string, fn: () => Promise<void> | void) {
@@ -111,6 +113,14 @@ async function main() {
     );
   });
 
+  await test("Go: a pending card review goes ahead on the author's words", async () => {
+    const { note } = await recordPromptApproval(
+      { userId: "u", bookId: BOOK, chapterNumber: 594, cardReviewId: "card-rev", beats: BEATS, writerApproval: "Go", writerOverride: "go ahead, don't wait for it" },
+      { store: approvalStore(), reviews: cardReviewStore(["passed", "pending"]), cardGate: true }
+    );
+    assert.match(note, /author's word: "go ahead, don't wait for it"/);
+  });
+
   await test("Go: a prose review, another book or another chapter is refused", async () => {
     const base = { userId: "u", bookId: BOOK, chapterNumber: 594, cardReviewId: "card-rev", beats: BEATS, writerApproval: "Go" };
     await assert.rejects(recordPromptApproval(base, { store: approvalStore(), reviews: cardReviewStore(["passed"], { targetType: "prose_chapter" }), cardGate: true }), /not a beat_card review/);
@@ -123,7 +133,7 @@ async function main() {
     const base = { userId: "u", bookId: BOOK, chapterNumber: 594, cardReviewId: "card-rev", beats: BEATS, writerApproval: "Go" };
     await assert.rejects(recordPromptApproval(base, { store: approvalStore(), reviews, cardGate: true }), /BLOCKED/);
     const { note } = await recordPromptApproval({ ...base, writerOverride: "He can know her name, she told him in 560" }, { store: approvalStore(), reviews, cardGate: true });
-    assert.match(note, /OVER a blocked card review/);
+    assert.match(note, /over a blocked card review on the author's word/);
     assert.equal(reviews.review.override_reason, "He can know her name, she told him in 560");
   });
 
@@ -234,6 +244,39 @@ async function main() {
   await test("Process: nothing from the other book leaks in", () => {
     const all = [renderProcessMarkdown(), ...SKILL_FILES.map((f) => f.render())].join("\n");
     assert.doesNotMatch(all, /Lycan King|Plump Obsession/);
+  });
+
+  // ---------------- craft skills as Claude's guides ----------------
+  await test("Guides: every reviewer skill except the gatekeeper is loadable", () => {
+    assert.ok(!CRAFT_SKILL_KEYS.includes("gatekeeper"));
+    assert.equal(CRAFT_SKILL_KEYS.length, SKILLS.length - 1);
+    assert.ok(CRAFT_SKILL_KEYS.includes("smut"));
+  });
+
+  await test("Guides: required skills come from the text, not Claude's say-so", () => {
+    const keys = (t: string, a: "card" | "beat" | "session" = "beat") => requiredGuides(t, a).map((g) => g.key).sort();
+    assert.deepEqual(keys("Jace walks to the market and buys bread."), ["anti_slop", "fiction_fundamentals"]);
+    assert.ok(keys("The alpha caught her scent across the pack's yard.").includes("werewolf_genre"));
+    assert.ok(keys("She kept the secret of the letter from him.").includes("secrets_reveals"));
+    assert.ok(keys("She was naked, and when he pushed inside her she moaned.").includes("smut"));
+    assert.ok(!keys("No sex in this chapter.").includes("smut"));
+    assert.ok(keys("Anything", "card").includes("serial_plotting"));
+  });
+
+  await test("Guides: drafting refuses until each required guide was loaded, naming the missing ones", async () => {
+    const text = "She was naked, and when he pushed inside her she moaned. The alpha's bond burned.";
+    const refusal = await craftSkillsRefusal("Sending this to Hanami", BOOK, text, "beat", { enabled: true, recentLoads: async () => new Set(["anti_slop"]) });
+    assert.ok(refusal && /fiction_fundamentals/.test(refusal) && /smut/.test(refusal) && /werewolf_genre/.test(refusal) && !/- anti_slop/.test(refusal));
+    const all = new Set(requiredGuides(text, "beat").map((g) => g.key as string));
+    assert.equal(await craftSkillsRefusal("x", BOOK, text, "beat", { enabled: true, recentLoads: async () => all }), null);
+    assert.equal(await craftSkillsRefusal("x", BOOK, text, "beat", { enabled: false }), null);
+  });
+
+  await test("Guides: a guide is the reviewer's standard written for the writer, without reviewer-only clauses", () => {
+    const g = renderGuide(SKILLS.find((k) => k.key === "secrets_reveals")!);
+    assert.match(g, /writing guide/);
+    assert.match(g, /Check before you send prompts/);
+    assert.doesNotMatch(g.split("## Check before")[1]!, /\bn_a\b/);
   });
 
   console.log(`\n${passed} passed`);

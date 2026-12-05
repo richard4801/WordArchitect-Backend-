@@ -11,16 +11,19 @@ import {
   findMissingQuotePieces,
   overallFromItems,
   SkillReviewGateError,
+  PrecheckError,
   MAX_SUBMIT_ATTEMPTS,
   type ReviewStore,
 } from "../src/services/skillReview.js";
 import { antiSlopSkill } from "../src/skills/rubrics/antiSlop.js";
 import { gatekeeperSkill } from "../src/skills/rubrics/gatekeeper.js";
 import { translationFidelitySkill } from "../src/skills/rubrics/translationFidelity.js";
-import { SKILLS, skillAppliesTo, intimacyGate } from "../src/skills/registry.js";
+import { SKILLS, skillAppliesTo, hasSexualContent, getSkill } from "../src/skills/registry.js";
 import { verifySources } from "../src/services/skillReview.js";
 import { checkManuscriptFirst, extractNameCandidates } from "../src/services/manuscriptFirst.js";
 import { scanForSlop } from "../src/skills/antiSlopScan.js";
+import { runPrecheck } from "../src/skills/precheck.js";
+import { formatRulings } from "../src/services/bookRulings.js";
 import type { ReviewItemRow, SkillReviewRow } from "../src/skills/types.js";
 
 let passed = 0;
@@ -240,7 +243,7 @@ await test("scan: catches stock phrases, ignores clean prose", () => {
 await test("ten skills registered; the stage table routes them", () => {
   assert.equal(SKILLS.length, 10);
   const at = (t: Parameters<typeof skillAppliesTo>[1], st: Parameters<typeof skillAppliesTo>[2] = null) => SKILLS.filter((s) => skillAppliesTo(s, t, st)).map((s) => s.key).sort();
-  assert.deepEqual(at("prose_fragment"), ["anti_slop", "erotic_heat", "gatekeeper", "translation_fidelity"]);
+  assert.deepEqual(at("prose_fragment"), ["anti_slop", "gatekeeper", "smut", "translation_fidelity"]);
   assert.ok(at("beat_card").includes("werewolf_genre") && at("beat_card").includes("gatekeeper"));
   assert.deepEqual(at("planning_unit", "stage_1_summary"), ["anti_slop", "current_market", "werewolf_genre"]);
   for (const s of SKILLS) {
@@ -254,9 +257,14 @@ await test("no rubric carries the other book's names", () => {
   const all = JSON.stringify(SKILLS.map((s) => [s.rubric, s.criteria]));
   for (const n of ["Maren", "Ronan", "Nadia", "Brida", "Ilsa", "Rhett", "Halvard", "Plump"]) assert.ok(!all.includes(n), n);
 });
-await test("heat gate: runs on intimate text, skips plain text", () => {
-  assert.equal(intimacyGate("He kissed her throat. Her thighs tightened around his hips and she moaned."), null);
-  assert.match(intimacyGate("The map was of the southern ridge.") ?? "", /No intimate content/);
+await test("sex detector: explicit text counts; generic words and 'no sex in this chapter' don't", () => {
+  assert.ok(hasSexualContent("She was naked by the fire, and when he pushed inside her she moaned his name."));
+  assert.ok(!hasSexualContent("He kissed her throat and her hips met his in bed, his tongue at her ear."));
+  assert.ok(!hasSexualContent("No sex in this chapter. Not naked, never undressed."));
+  assert.ok(!hasSexualContent("The map was of the southern ridge."));
+});
+await test("the old erotic_heat key still resolves (stored rows), to smut", () => {
+  assert.equal(getSkill("erotic_heat")?.key, "smut");
 });
 
 // --- gatekeeper: BLOCK mapping and manuscript citations ------------------------
@@ -404,6 +412,88 @@ await test("fidelity: a dropped sentence blocks; a nuance slip only flags; a cle
   await submitReviewVerdict({ briefId: c.launches[0]!.briefId, verdict: ans({}) }, { store });
   const ok = await checkReviewForAcceptance({ bookId: "es-book", text: SPANISH, skillReviewId: c.review.id }, { store });
   assert.equal(ok.review.overall_status, "passed");
+});
+
+// --- 5 Dec: gatekeeper by default, author's word, re-check changes, pre-check --
+
+await test("by default only the gatekeeper runs; craft reviewers only when named", async () => {
+  const store = memoryStore();
+  const r = await requestReviews({ bookId: "b1", userId: "u", text: TEXT, targetType: "prose_chapter", chapterNumber: 9 }, { store, pack: null, rulings: "", resolveRubric: builtIn });
+  assert.deepEqual(r.launches.map((l) => l.skill), ["gatekeeper"]);
+  assert.ok(r.items.filter((i) => i.skill !== "gatekeeper" && i.skill !== "translation_fidelity").every((i) => /^Not requested/.test(i.reason ?? "")));
+  const named = await requestReviews({ bookId: "b1", userId: "u", text: TEXT, targetType: "prose_chapter", chapterNumber: 9, onlySkills: ["anti_slop", "serial_plotting"] }, { store, pack: null, rulings: "", resolveRubric: builtIn });
+  assert.deepEqual(named.launches.map((l) => l.skill).sort(), ["anti_slop", "serial_plotting"]);
+});
+
+await test("gatekeeper ladder: story ruling BLOCKs, style ruling and core prose failure FLAG", () => {
+  const r = validateSubmission(gatekeeperSkill, gkVerdict({
+    GK14: { result: "not_met", severity: "major", evidence: "Is Mina happy about it?" },
+    GK17: { result: "not_met", severity: "major", evidence: "Kane looked up" },
+    GK15: { result: "not_met", severity: "major", evidence: "he asked" },
+  }), KANE);
+  assert.ok(r.ok);
+  if (r.ok) assert.deepEqual(r.verdict.findings.map((f) => `${f.criterionId}:${f.level}`).sort(), ["GK14:BLOCK", "GK15:FLAG", "GK17:FLAG"]);
+});
+
+await test("rulings are listed as story (can block) and style (flag)", () => {
+  const out = formatRulings([
+    { ruling: "Don't reveal the pregnancy yet.", category: "ruling", source: null },
+    { ruling: "No dashes.", category: "house_rule", source: "s13" },
+  ]);
+  assert.match(out, /Story rulings \(breaking one can BLOCK\):\n- \[ruling\] Don't reveal/);
+  assert.match(out, /Style, voice and banned-pattern rulings \(breaking one is a FLAG\):\n- \[house_rule\] No dashes\. \(s13\)/);
+});
+
+await test("a brief issued before a rubric change is validated against its own criteria", () => {
+  const ids = gatekeeperSkill.criteria.map((c) => c.id).filter((id) => id !== "GK17");
+  const v = gkVerdict();
+  v.criteria = v.criteria.filter((c) => c.id !== "GK17");
+  assert.ok(!validateSubmission(gatekeeperSkill, v, KANE).ok);
+  assert.ok(validateSubmission(gatekeeperSkill, v, KANE, ids).ok);
+});
+
+await test("the author's word overrides a pending or blocked review; no reason needed", async () => {
+  const store = memoryStore();
+  const { review } = await requestReviews({ bookId: "b1", userId: "u", text: TEXT, targetType: "prose_chapter", chapterNumber: 9 }, { store, pack: null, rulings: "", resolveRubric: builtIn });
+  await assert.rejects(checkReviewForAcceptance({ bookId: "b1", text: TEXT, skillReviewId: review.id }, { store }), (e: Error) => /no verdict yet/.test(e.message) && /their words, quoted/.test(e.message) && !/reason in their own words/.test(e.message));
+  const ok = await checkReviewForAcceptance({ bookId: "b1", text: TEXT, skillReviewId: review.id, writerOverride: "save it anyway" }, { store });
+  assert.ok(ok.overridden);
+  assert.match(ok.note, /Saved on the author's word \("save it anyway"\)/);
+});
+
+await test("re-review after fixes: only changed paragraphs, with the previous findings", async () => {
+  const store = memoryStore();
+  const first = await requestReviews({ bookId: "b1", userId: "u", text: TEXT, targetType: "prose_chapter", chapterNumber: 9, onlySkills: ["anti_slop"] }, { store, pack: null, rulings: "", resolveRubric: builtIn });
+  await submitReviewVerdict({ briefId: first.launches[0]!.briefId, verdict: verdict({ AS4: { result: "not_met", severity: "major", evidence: "balled up the paper" } }) }, { store });
+  const fixed = TEXT.replace("balled up the paper and shoved it at my chest", "folded the paper into a square and left it on my knee");
+  await assert.rejects(requestReviews({ bookId: "b1", userId: "u", text: TEXT, targetType: "prose_chapter", chapterNumber: 9, onlySkills: ["anti_slop"], previousReviewId: first.review.id }, { store, pack: null, rulings: "", resolveRubric: builtIn }), /Nothing changed/);
+  await assert.rejects(requestReviews({ bookId: "b1", userId: "u", text: fixed, targetType: "prose_chapter", chapterNumber: 10, previousReviewId: first.review.id }, { store, pack: null, rulings: "", resolveRubric: builtIn }), /chapter 9/);
+  const again = await requestReviews({ bookId: "b1", userId: "u", text: fixed, targetType: "prose_chapter", chapterNumber: 9, onlySkills: ["anti_slop"], previousReviewId: first.review.id }, { store, pack: null, rulings: "", resolveRubric: builtIn });
+  const brief = await getReviewBrief(again.launches[0]!.briefId, { store });
+  assert.match(brief, /RE-REVIEW AFTER FIXES/);
+  assert.match(brief, /FLAG \[AS4\] "balled up the paper"/);
+  assert.match(brief, /\[1\] She ate it anyway[^\n]*folded the paper/);
+  assert.doesNotMatch(brief.split("## Changed or added paragraphs")[1]!.split("## Paragraphs removed")[0]!, /I set the pie/);
+});
+
+const RULINGS = ["Chapters of about 800 to 1,300 words; splits are welcome.", "No open-and-close-mouth pattern.", "Never \"put his/her hand(s) on\" anyone.", "No dashes, except a dash for cut-off dialogue."];
+await test("pre-check: refuses on the author's mechanical rulings before any reviewer runs", async () => {
+  const store = memoryStore();
+  const text = "Jace\n\nI opened my mouth and laid a hand on her arm — then stopped. \"I didn't—\"\n\n* * *";
+  const deps = { store, pack: null, rulings: "", rulingTexts: RULINGS, resolveRubric: builtIn };
+  await assert.rejects(requestReviews({ bookId: "b1", userId: "u", text, targetType: "prose_chapter", chapterNumber: 9 }, deps), (e: Error) => {
+    assert.ok(e instanceof PrecheckError);
+    const ids = (e as PrecheckError).problems.map((p) => p.check).sort();
+    assert.deepEqual(ids, ["dashes", "hand_on", "length", "open_mouth"]);
+    return true;
+  });
+  const ok = await requestReviews({ bookId: "b1", userId: "u", text, targetType: "prose_chapter", chapterNumber: 9, acceptPrecheck: "it's a short split chapter, keep it" }, deps);
+  assert.equal(ok.launches.length, 1);
+});
+await test("pre-check: a book without those rulings is never held to them; cut-off dialogue dashes pass", () => {
+  assert.deepEqual(runPrecheck("I opened my mouth. — ", "prose_scene", []), []);
+  assert.deepEqual(runPrecheck("\"Wait, I didn't—\" She left.", "prose_scene", RULINGS), []);
+  assert.deepEqual(runPrecheck("Short scene.", "prose_scene", RULINGS), []);
 });
 
 console.log(`\n${passed} passed`);

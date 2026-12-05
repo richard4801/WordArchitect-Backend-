@@ -9,6 +9,8 @@ import type { AgentRole, RealPlanningStage } from "../types/domain.js";
 export type SkillKey =
   | "werewolf_genre"
   | "romance_craft"
+  | "smut"
+  // Legacy key of "smut" (before 5 Dec); only on stored review rows.
   | "erotic_heat"
   | "serial_plotting"
   | "secrets_reveals"
@@ -73,6 +75,9 @@ export interface SkillDefinition {
   gate?: (input: SkillGateInput) => Promise<string | null> | string | null;
   // Date the source research was written (skill 08 warns when stale).
   researchDate?: string;
+  // Writer-facing guide Claude loads before planning or prompting (get_craft_skill).
+  // Omitted = rendered from the rubric and criteria, so the two never drift.
+  guide?: string;
 }
 
 export type CriterionResult = "met" | "not_met" | "n_a";

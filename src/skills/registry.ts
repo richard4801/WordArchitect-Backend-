@@ -3,7 +3,7 @@ import { gatekeeperSkill } from "./rubrics/gatekeeper.js";
 import { antiSlopSkill } from "./rubrics/antiSlop.js";
 import { werewolfGenreSkill } from "./rubrics/werewolfGenre.js";
 import { romanceCraftSkill } from "./rubrics/romanceCraft.js";
-import { eroticHeatSkill } from "./rubrics/eroticHeat.js";
+import { smutSkill } from "./rubrics/smut.js";
 import { serialPlottingSkill } from "./rubrics/serialPlotting.js";
 import { secretsRevealsSkill } from "./rubrics/secretsReveals.js";
 import { fictionFundamentalsSkill } from "./rubrics/fictionFundamentals.js";
@@ -11,18 +11,28 @@ import { currentMarketSkill } from "./rubrics/currentMarket.js";
 import { translationFidelitySkill } from "./rubrics/translationFidelity.js";
 import type { ReviewTargetType, SkillDefinition, SkillKey } from "./types.js";
 
-// Skill 03 runs only on intimate text. A cheap keyword gate, not a model
-// call: it errs toward running (a false positive costs one subagent run in
-// which every criterion is n_a; a false negative would skip a heat review).
-const INTIMATE = /\b(kiss(?:ed|ing|es)?|naked|nude|undress(?:ed|ing)?|breasts?|nipples?|thighs?|hips?|moan(?:ed|ing|s)?|aroused|arousal|erection|hard against|cock|cunt|pussy|clit|orgasm|came apart|climax|sex|fuck(?:ed|ing)?|bed(?:ded)?|touch(?:ed|ing)? me|inside me|tongue|lips? on|straddl\w*|grind(?:ing)?|heat|rut|knot(?:ted)?|mate(?:d)? with|claim(?:ed|ing)? (?:me|her))\b/gi;
-const MIN_INTIMATE_HITS = 3;
+// Sexual content detector. It no longer gates the smut REVIEWER (reviewers
+// other than the gatekeeper run only when the author names them, 5 Dec): it
+// decides when Claude must load the smut GUIDE before writing. The first
+// week's data showed the old gate firing on 21 non-sexual chapters ("hips",
+// "bed", "tongue", "No sex in this chapter"), so generic words are gone and a
+// term right after "no", "not", "never" or "without" doesn't count.
+const SEXUAL = /\b(naked|nude|undress(?:ed|ing)?|breasts?|nipples?|moan(?:ed|ing|s)?|aroused|arousal|erection|cock|cunt|pussy|clit(?:oris)?|orgasm(?:ed|s)?|came apart|climax(?:ed)?|sex|fuck(?:ed|ing|s)?|inside (?:me|her|him)|straddl\w*|thrust(?:ed|ing|s)?|knot(?:ted|ting)?|in rut|cum|come for me|wet for|spread (?:her|my|your) (?:legs|thighs))\b/gi;
+const NEGATION = /\b(?:no|not|never|without|nothing|zero)\b(?:\W+\w+){0,2}\W+$/i;
+export const MIN_SEXUAL_HITS = 2;
 
-export function intimacyGate(text: string): string | null {
-  const hits = text.match(INTIMATE)?.length ?? 0;
-  return hits >= MIN_INTIMATE_HITS ? null : `No intimate content detected (${hits} intimacy keyword(s); runs at ${MIN_INTIMATE_HITS}+).`;
+export function sexualContentHits(text: string): number {
+  let hits = 0;
+  for (const m of text.matchAll(SEXUAL)) {
+    const before = text.slice(Math.max(0, (m.index ?? 0) - 40), m.index ?? 0);
+    if (!NEGATION.test(before)) hits++;
+  }
+  return hits;
 }
 
-const heatWithGate: SkillDefinition = { ...eroticHeatSkill, gate: ({ text }) => intimacyGate(text) };
+export function hasSexualContent(text: string): boolean {
+  return sexualContentHits(text) >= MIN_SEXUAL_HITS;
+}
 
 // Every skill the backend knows, gatekeeper first. Adding a skill is a rubric
 // file plus one line here.
@@ -31,7 +41,7 @@ export const SKILLS: SkillDefinition[] = [
   antiSlopSkill,
   werewolfGenreSkill,
   romanceCraftSkill,
-  heatWithGate,
+  smutSkill,
   serialPlottingSkill,
   secretsRevealsSkill,
   fictionFundamentalsSkill,
@@ -40,7 +50,9 @@ export const SKILLS: SkillDefinition[] = [
 ].sort((a, b) => a.priority - b.priority);
 
 export function getSkill(key: SkillKey): SkillDefinition | undefined {
-  return SKILLS.find((s) => s.key === key);
+  // "erotic_heat" is the pre-5 Dec key of "smut", still on stored review rows.
+  const k = key === "erotic_heat" ? "smut" : key;
+  return SKILLS.find((s) => s.key === k);
 }
 
 // The stage table (docs/process/GATEKEEPER_CLASH_ANALYSIS.md section 4, approved).
