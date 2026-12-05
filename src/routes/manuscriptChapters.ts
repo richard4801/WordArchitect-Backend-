@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from "express";
+import { cleanTextForSave, cleanParagraphsForSave } from "../services/bannedTermsOnSave.js";
 import { getSupabaseClient } from "../lib/supabaseClient.js";
 import { ingestManuscriptText } from "../services/manuscriptIngest.js";
 import { splitIntoChapterParagraphs } from "../lib/chapterParagraphs.js";
@@ -238,6 +239,9 @@ manuscriptChaptersRouter.post("/manuscript/chapters", async (req: Request, res: 
   }
 
   const supabase = getSupabaseClient();
+  const cleanedParagraphs = body.paragraphs
+    ? await cleanParagraphsForSave(body.userId as string, body.paragraphs as { text?: unknown }[])
+    : { paragraphs: [], changed: false, note: "" };
   const { data, error } = await supabase
     .from("manuscript_chapters")
     .insert({
@@ -248,7 +252,7 @@ manuscriptChaptersRouter.post("/manuscript/chapters", async (req: Request, res: 
       title: typeof body.title === "string" ? body.title : null,
       heading: typeof body.heading === "string" ? body.heading : null,
       complete: typeof body.complete === "boolean" ? body.complete : false,
-      paragraphs: body.paragraphs ?? [],
+      paragraphs: cleanedParagraphs.paragraphs,
     })
     .select("*")
     .single();
@@ -262,7 +266,7 @@ manuscriptChaptersRouter.post("/manuscript/chapters", async (req: Request, res: 
     res.status(502).json({ error: "Failed to create manuscript chapter." });
     return;
   }
-  res.status(201).json({ chapter: data });
+  res.status(201).json({ chapter: data, bannedTermsNote: cleanedParagraphs.note });
 });
 
 // PATCH /api/v1/manuscript/chapters/:id — this is the editor's autosave
@@ -383,18 +387,19 @@ export async function editManuscriptChapterContent(
   bookId: string,
   chapterNumber: number,
   rawText: string
-): Promise<{ paragraphCount: number }> {
+): Promise<{ paragraphCount: number; bannedTermsNote: string }> {
   const supabase = getSupabaseClient();
   const { data: existing, error: fetchErr } = await supabase
     .from("manuscript_chapters")
-    .select("id")
+    .select("id, user_id")
     .eq("book_id", bookId)
     .eq("number", chapterNumber)
     .maybeSingle();
   if (fetchErr) throw new Error(`Failed to look up chapter: ${fetchErr.message}`);
   if (!existing) throw new ManuscriptChapterNotFoundError(bookId, chapterNumber);
 
-  const paragraphs = splitIntoChapterParagraphs(rawText);
+  const cleaned = await cleanTextForSave(existing.user_id as string, rawText);
+  const paragraphs = splitIntoChapterParagraphs(cleaned.text);
   const now = new Date().toISOString();
   const { error: updateErr } = await supabase
     .from("manuscript_chapters")
@@ -402,7 +407,7 @@ export async function editManuscriptChapterContent(
     .eq("id", existing.id);
   if (updateErr) throw new Error(`Failed to update chapter content: ${updateErr.message}`);
 
-  return { paragraphCount: paragraphs.length };
+  return { paragraphCount: paragraphs.length, bannedTermsNote: cleaned.note };
 }
 
 // DELETE /api/v1/manuscript/chapters/:id — deletes this chapter's editor
@@ -499,7 +504,20 @@ manuscriptChaptersRouter.post("/manuscript/chapters/:id/sync-to-memory", async (
     }
   }
 
-  const paragraphs = (chapter.paragraphs ?? []) as Record<string, unknown>[];
+  // Banned terms are fixed in the editor's text before it becomes memory; the
+  // fixed paragraphs are written back so the editor shows what was saved.
+  const cleanedSync = await cleanParagraphsForSave(chapter.user_id as string, (chapter.paragraphs ?? []) as Record<string, unknown>[]);
+  if (cleanedSync.changed) {
+    const { error: fixError } = await supabase
+      .from("manuscript_chapters")
+      .update({ paragraphs: cleanedSync.paragraphs, content_updated_at: new Date().toISOString() })
+      .eq("id", chapter.id);
+    if (fixError) {
+      res.status(502).json({ error: `Failed to save the banned-term fixes: ${fixError.message}` });
+      return;
+    }
+  }
+  const paragraphs = cleanedSync.paragraphs;
   const rawText = paragraphs
     .map((p) => (typeof p.text === "string" ? p.text : ""))
     .filter((text) => text.trim() !== "")
@@ -532,7 +550,7 @@ manuscriptChaptersRouter.post("/manuscript/chapters/:id/sync-to-memory", async (
     const syncedAt = new Date().toISOString();
     await supabase.from("manuscript_chapters").update({ synced_to_memory_at: syncedAt }).eq("id", chapter.id);
 
-    res.status(201).json({ chunks, syncedAt });
+    res.status(201).json({ chunks, syncedAt, bannedTermsNote: cleanedSync.note });
   } catch (error) {
     console.error("manuscript chapter sync-to-memory failed:", error);
     res.status(502).json({ error: "Failed to sync chapter into manuscript memory. Please try again." });

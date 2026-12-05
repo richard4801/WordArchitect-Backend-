@@ -11,7 +11,7 @@
 // here: they are data in book_rulings, shown to every reviewer.
 // Bump PROCESS_VERSION whenever any of this changes.
 
-export const PROCESS_VERSION = "2026-12-05.1";
+export const PROCESS_VERSION = "2026-12-05.2";
 
 export interface ProcessStep {
   n: number;
@@ -222,7 +222,7 @@ export const CORRECTIONS: string[] = [
   "The gatekeeper and the craft skills now run as backend-defined reviewers: request_reviews returns one launch prompt per skill; launch one subagent per prompt; each subagent calls get_review_brief and submit_review_verdict itself.",
   "Banned terms are fixed sentence by sentence by a backend editor (Ghost Editor) before the text reaches you; the response says what it changed and warns about anything it couldn't fix.",
   "Every Hanami call needs a recorded Go (record_prompt_approval) and every save needs a review of the exact text.",
-  "5 Dec: only the gatekeeper runs by default; craft reviewers run when the author names them; the author's words alone override a block; re-reviews after fixes cover only the changed paragraphs; a free pre-check runs first; story rulings can BLOCK, style rulings only FLAG; the craft skills are Claude's own writing guides, loaded before writing; the heat skill is renamed smut.",
+  "5 Dec: only the gatekeeper runs by default; craft reviewers run when the author names them; the author's words alone override a block; re-reviews after fixes cover only the changed paragraphs; a free pre-check runs first; story rulings can BLOCK, style rulings only FLAG; the craft skills are Claude's own writing guides, loaded before writing; the heat skill is renamed smut and rebuilt from new research on how to write sex scenes; banned terms are fixed in the text at every save, not only in Hanami's output (the result says what changed: tell the author).",
 ];
 
 export const LIMITS: string[] = [

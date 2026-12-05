@@ -1540,7 +1540,7 @@ export function registerWordArchitectTools(server: McpServer): void {
         });
         const next = await nextStepLine(bookId, chapterNumber);
         return textResult(
-          [`Saved ${result.chunksSaved} chunk(s) to manuscript memory, and ${result.chapterAction} chapter ${chapterNumber}'s editor content. ${gateNote}`, next].filter(Boolean).join("\n\n")
+          [`Saved ${result.chunksSaved} chunk(s) to manuscript memory, and ${result.chapterAction} chapter ${chapterNumber}'s editor content. ${gateNote}`, result.bannedTermsNote ? `[${result.bannedTermsNote}] Tell the author what was changed.` : "", next].filter(Boolean).join("\n\n")
         );
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
@@ -1563,7 +1563,9 @@ export function registerWordArchitectTools(server: McpServer): void {
     async ({ bookId, chapterNumber, rawText }) => {
       try {
         const result = await editManuscriptChapterContent(bookId, chapterNumber, rawText);
-        return textResult(`Replaced chapter ${chapterNumber}'s editor content with ${result.paragraphCount} paragraph(s).`);
+        return textResult(
+          [`Replaced chapter ${chapterNumber}'s editor content with ${result.paragraphCount} paragraph(s).`, result.bannedTermsNote ? `[${result.bannedTermsNote}] Tell the author what was changed.` : ""].filter(Boolean).join("\n\n")
+        );
       } catch (err) {
         if (err instanceof ManuscriptChapterNotFoundError) return errorResult(err.message);
         return errorResult(err instanceof Error ? err.message : String(err));

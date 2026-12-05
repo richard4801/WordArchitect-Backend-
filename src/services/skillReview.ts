@@ -257,7 +257,8 @@ export function buildSkillBlock(skill: SkillDefinition, rubricText: string, dete
 }
 
 export function submissionInstructions(fullSkill: SkillDefinition, criterionIds?: string[]): string {
-  const skill = criterionIds?.length ? { ...fullSkill, criteria: fullSkill.criteria.filter((c) => criterionIds.includes(c.id)) } : fullSkill;
+  const issued = criterionIds?.length ? fullSkill.criteria.filter((c) => criterionIds.includes(c.id)) : [];
+  const skill = issued.length ? { ...fullSkill, criteria: issued } : fullSkill;
   const ids = skill.criteria.map((c) => c.id).join(", ");
   const sourced = skill.criteria.filter((c) => c.requiresSource).map((c) => c.id);
   const sourceLine = sourced.length
@@ -724,7 +725,8 @@ export type ValidationResult =
 export function validateSubmission(fullSkill: SkillDefinition, raw: unknown, reviewedText: string, criterionIds?: string[]): ValidationResult {
   // A brief lists the criteria it was issued with; a rubric change after it
   // was issued must not ask its reviewer for criteria it was never shown.
-  const skill = criterionIds?.length ? { ...fullSkill, criteria: fullSkill.criteria.filter((c) => criterionIds.includes(c.id)) } : fullSkill;
+  const issued = criterionIds?.length ? fullSkill.criteria.filter((c) => criterionIds.includes(c.id)) : [];
+  const skill = issued.length ? { ...fullSkill, criteria: issued } : fullSkill;
   const body = (typeof raw === "string" ? safeJson(raw) : raw) as Record<string, unknown> | undefined;
   if (!body || typeof body !== "object") return { ok: false, errors: ["The verdict is not a JSON object."] };
   if (!Array.isArray(body.criteria)) return { ok: false, errors: ['The verdict has no "criteria" array.'] };

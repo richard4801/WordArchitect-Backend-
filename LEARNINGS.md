@@ -375,3 +375,18 @@ paragraphs only, the author's quoted word as the override.
 same text was reviewed again), not from how important each check sounds. A
 keyword gate needs a negation check and a false-positive count before it is
 trusted to launch a paid reviewer.
+
+## 2026-12-05 — A guarantee enforced at one write path is only as strong as the paths it doesn't cover
+
+Asked whether banned terms were working, the stored chapters answered: Ch 601
+(saved 30 Nov, after the Ghost Editor rebuild) contained "I made myself". Its
+two gatekeeper reviews were of 1,351- and 1,499-word versions without the
+phrase; the saved chapter was a different 707-word version, written about
+eight hours later through a path with no review gate and no banned-terms
+check (the app's editor/save or `edit_manuscript_chapter`). The Ghost Editor
+had only ever checked Hanami's output, never what was actually saved.
+
+**Rule:** put a content guarantee at the point where text is written to the
+manuscript, on every write path, not at the point where one producer (Hanami)
+creates text; and verify a guarantee by scanning what was actually stored,
+not by reading the code that is supposed to enforce it.

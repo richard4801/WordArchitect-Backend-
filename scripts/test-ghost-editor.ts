@@ -1,6 +1,7 @@
 // Offline tests for the Ghost Editor's mark-and-recheck loop, with stub
 // rewriters (no API calls). Run: npm run test:ghost
 import assert from "node:assert/strict";
+import { cleanTextForSave, cleanParagraphsForSave } from "../src/services/bannedTermsOnSave.js";
 import { enforceBannedTerms, findAllBannedSpans, guardProblems, MAX_SPOT_ATTEMPTS, type Rewriter } from "../src/services/ghostEditor.js";
 
 let passed = 0;
@@ -102,6 +103,32 @@ await test("no banned terms → no calls, text untouched", async () => {
   const r = await enforceBannedTerms({ text: "Clean text.", bannedTerms: BANS, systemPrompt: "", primary, fallback: null });
   assert.equal(r.finalText, "Clean text.");
   assert.equal(primary.calls.length, 0);
+});
+
+// --- the same check where text is SAVED (5 Dec: Ch 601 was saved with a banned phrase) ---
+const saveDeps = (replies: string[]) => {
+  const primary = scripted(replies);
+  return { enabled: true, listTerms: async () => BANS, enforce: (text: string, terms: string[]) => enforceBannedTerms({ text, bannedTerms: terms, systemPrompt: "", primary, fallback: null }) };
+};
+await test("save: a banned phrase in saved text is fixed before writing, and the note says what changed", async () => {
+  const text = "Her fingers returned to my throat, and I made myself lie still. When they finally let go, I drank.";
+  const r = await cleanTextForSave("u", text, saveDeps(["Her fingers returned to my throat, and I lay still."]));
+  assert.equal(r.text, "Her fingers returned to my throat, and I lay still. When they finally let go, I drank.");
+  assert.ok(r.changed);
+  assert.match(r.note, /I made myself lie still\." → "Her fingers returned to my throat, and I lay still\."/);
+});
+await test("save: clean text is untouched and makes no call; a failing editor still saves, with a warning", async () => {
+  const clean = await cleanTextForSave("u", "Clean text.", saveDeps([]));
+  assert.deepEqual(clean, { text: "Clean text.", changed: false, note: "" });
+  const broken = await cleanTextForSave("u", "I made myself go.", { enabled: true, listTerms: async () => BANS, enforce: async () => { throw new Error("no API key"); } });
+  assert.equal(broken.text, "I made myself go.");
+  assert.match(broken.note, /WARNING: the banned-terms check failed \(no API key\)/);
+});
+await test("save: editor paragraphs keep their ids and comments; only the offending text changes", async () => {
+  const paras = [{ id: "p1", text: "Clean.", comments: [1] }, { id: "p2", text: "I made myself look.", comments: [2] }];
+  const r = await cleanParagraphsForSave("u", paras, saveDeps(["I looked."]));
+  assert.deepEqual(r.paragraphs, [{ id: "p1", text: "Clean.", comments: [1] }, { id: "p2", text: "I looked.", comments: [2] }]);
+  assert.ok(r.changed);
 });
 
 console.log(`\n${passed} passed`);

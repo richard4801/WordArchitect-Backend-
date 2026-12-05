@@ -689,6 +689,25 @@ The report keeps the same shape (`paragraphIndex`, `originalText`,
 `finalText`, `bannedTermsFound`, `attempts`, `resolved`, `diff`) with an added
 `spots` array (each sentence's before/after, attempts, engine, and a log).
 
+**Checked where text is SAVED too** (`src/services/bannedTermsOnSave.ts`,
+author's decision 5 Dec). The editor above only ever ran inside
+`generate_prose_direct`, so Claude's own stitched lines, the author's edits,
+`edit_manuscript_chapter` and the app's saves were never checked: Ch 601 was
+saved on 30 Nov with "I made myself" in it, in a 707-word version that matched
+neither of its two gatekeeper reviews. Now `saveManuscriptScene` (MCP
+`save_manuscript_scene`, REST `/manuscript/save-scene`, the Chat Assistant's
+confirm step), `editManuscriptChapterContent` (MCP `edit_manuscript_chapter`),
+REST `POST /manuscript/chapters` and `.../sync-to-memory` run the same
+sentence-level fix on the final text before writing it (`cleanTextForSave` /
+`cleanParagraphsForSave`, which keep paragraph ids and comments), and return
+`bannedTermsNote` saying what changed. The review gate checks the text as
+given; the fix happens after it. If the editor itself fails, the save still
+happens as given, with a WARNING note: a failed check never loses a save. NOT
+run on the editor's autosave (`PATCH /manuscript/chapters/:id`, every few
+seconds while the author types), where rewriting under the editor would fight
+the typing; nor on bulk import of old chapters. `BANNED_TERMS_ON_SAVE=off`
+disables it.
+
 **Claude can manage the list over MCP**: `list_banned_terms`, `ban_term`
 (`{ userId, bookId, term }`, across all the writer's books) and `unban_term`
 (`{ userId, term }`), called only when the writer asks in the conversation.
@@ -828,7 +847,7 @@ subagents never overwrite each other).
 | 07 Anti-slop | `anti_slop` | cards, prose, every planning stage | FLAG |
 | 01 Werewolf genre promises | `werewolf_genre` | cards, pitch, outlines | FLAG |
 | 02 Romance craft | `romance_craft` | cards, chapters, outlines | FLAG |
-| 03 Smut (sex scenes; renamed from "heat" 5 Dec, legacy key `erotic_heat` still resolves) | `smut` | cards, prose, beats | FLAG |
+| 03 Smut (sex scenes; renamed from "heat" and rebuilt 5 Dec from briefs 03 and 03b, SM1-SM16; legacy key `erotic_heat` still resolves) | `smut` | cards, prose, beats | FLAG |
 | 04 Serial pull | `serial_plotting` | cards, chapters, Part outlines and beats | FLAG |
 | 05 Secrets and reveals | `secrets_reveals` | cards, chapters, outlines | FLAG |
 | 06 Fiction fundamentals | `fiction_fundamentals` | cards, chapters, outlines | FLAG |
