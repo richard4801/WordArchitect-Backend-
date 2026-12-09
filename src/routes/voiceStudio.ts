@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { renameBookCharacters, deleteDraftVoiceBible, validateRenames, RenameError } from "../services/characterRename.js";
-import { getVoiceStudio, VoiceStudioError } from "../services/voiceStudio.js";
+import { getVoiceStudio, setVoiceAnchor, VoiceStudioError } from "../services/voiceStudio.js";
 
 // Voice studio REST surface (see CLAUDE.md "Voice Studio"). The studio itself
 // runs over MCP; these routes let the author (or a fix session) read it and
@@ -42,6 +42,19 @@ voiceStudioRouter.delete("/voice-studio/bibles/:id", async (req: Request, res: R
   try {
     const deleted = await deleteDraftVoiceBible(req.params.id!);
     return res.json({ deleted });
+  } catch (err) {
+    return fail(res, err);
+  }
+});
+
+// POST /api/v1/books/:id/voice-anchor { text: string | null, authorWords, chapterNumbers? }
+// Sets the anchor from the book's own saved chapters, or clears it (text null).
+voiceStudioRouter.post("/books/:id/voice-anchor", async (req: Request, res: Response) => {
+  try {
+    const text = typeof req.body?.text === "string" ? req.body.text : null;
+    const chapterNumbers = Array.isArray(req.body?.chapterNumbers) ? (req.body.chapterNumbers as unknown[]).map(Number).filter(Number.isInteger) : undefined;
+    const r = await setVoiceAnchor({ bookId: req.params.id!, text, authorWords: String(req.body?.authorWords ?? ""), chapterNumbers });
+    return res.json(r);
   } catch (err) {
     return fail(res, err);
   }

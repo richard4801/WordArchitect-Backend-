@@ -9,8 +9,42 @@ import { renderTargets, type StyleTargets } from "../lib/styleMetrics.js";
 // Voice (which stays the default for books without a style). The measured
 // targets (9 Dec) apply whichever of the two is in use.
 
-// 900: a voice bible of about a dozen rules, each with an example, fits.
-export const BOOK_STYLE_TOKEN_BUDGET = 900;
+// One narrator's voice bible, rules only (examples are stripped, see
+// styleForHanami), fits in this.
+export const BOOK_STYLE_TOKEN_BUDGET = 1200;
+
+// What Hanami gets from a book's style (LEARNINGS 2026-12-09): the voice
+// bible's "Like this:" example sentences are removed, because Hanami copies
+// concrete examples into the scene as events (an elbow to the jaw, a knife);
+// and when the style holds several narrators' voices ("Narrator: X." sections
+// split by ---), only the voice of a narrator named in the call is sent, so
+// one narrator's rules can't crowd out or cut off the other's. With no
+// narrator named, every voice is sent.
+export function stripVoiceExamples(text: string): string {
+  return text.replace(/^[ \t]*Like this:.*(?:\r?\n|$)/gm, "").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+export function selectNarratorVoices(guide: string, hint: string | null | undefined): string {
+  const sections = guide.split(/\n\s*-{3,}\s*\n/);
+  if (sections.length < 2 || !hint) return guide;
+  const named = sections.map((s) => ({ s, name: s.match(/^\s*Narrator:\s*([^.\n]+)\./)?.[1]?.trim() ?? null }));
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const picked = named.filter((x) => x.name && new RegExp(`(?<![\\p{L}])${esc(x.name)}(?![\\p{L}])`, "u").test(hint));
+  if (picked.length === 0) return guide;
+  // Sections without a narrator line (shared rules) always go along.
+  return named.filter((x) => !x.name || picked.includes(x)).map((x) => x.s).join("\n\n---\n\n");
+}
+
+// The narrator named in the call's own text: the "Narrator: X" / "NARRATOR: X"
+// line Claude writes into compiledContext, else the whole text as the hint.
+export function narratorHint(text: string): string {
+  const m = text.match(/narrator\s*[:\-]\s*([^\n,.(]+)/i);
+  return m ? m[1]!.trim() : text;
+}
+
+export function styleForHanami(guide: string, hint?: string | null): string {
+  return stripVoiceExamples(selectNarratorVoices(guide, hint ?? null));
+}
 
 export interface BookStyle {
   guide: string | null;
@@ -65,9 +99,9 @@ export async function saveBookStyleTargets(bookId: string, targets: StyleTargets
   if (error) throw new Error(`Failed to save the style targets: ${error.message}`);
 }
 
-export function buildBookStyleSection(styleGuide: string | null): string {
+export function buildBookStyleSection(styleGuide: string | null, hint?: string | null): string {
   if (!styleGuide) return "";
-  return truncateToTokenBudget(`## This Book's Style — Write In This Style\n\n${styleGuide}`, BOOK_STYLE_TOKEN_BUDGET);
+  return truncateToTokenBudget(`## This Book's Style — Write In This Style\n\n${styleForHanami(styleGuide, hint)}`, BOOK_STYLE_TOKEN_BUDGET);
 }
 
 export const VOICE_ANCHOR_TOKEN_BUDGET = 500;

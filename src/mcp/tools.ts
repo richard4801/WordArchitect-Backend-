@@ -4,7 +4,7 @@ import { getSupabaseClient } from "../lib/supabaseClient.js";
 import { generateHanamiProse } from "../services/llm.js";
 import { buildSystemPrompt } from "../routes/generateProse.js";
 import { listLibrary, readLibraryPage, searchLibrary } from "../services/styleLibrary.js";
-import { getVoiceStudio, proposeVoiceBible, auditionVoice, recordVoiceReaction, approveVoiceBible, renderVoiceBible, anchorLeaks } from "../services/voiceStudio.js";
+import { getVoiceStudio, proposeVoiceBible, auditionVoice, recordVoiceReaction, approveVoiceBible, renderVoiceBible, anchorLeaks, setVoiceAnchor } from "../services/voiceStudio.js";
 import { assembleContextPayload, buildVoiceSection, resolveStyleSection } from "../services/rag.js";
 import { saveManuscriptScene } from "../services/manuscriptSceneSave.js";
 import { editManuscriptChapterContent, ManuscriptChapterNotFoundError } from "../routes/manuscriptChapters.js";
@@ -33,7 +33,7 @@ import type { SkillKey } from "../skills/types.js";
 import { requestReviews, getReviewBrief, submitReviewVerdict, getSkillReview, checkReviewForAcceptance, describeReview, SkillReviewGateError } from "../services/skillReview.js";
 import { scanForSlop, formatSlopScanNote } from "../skills/antiSlopScan.js";
 import { recordManuscriptRead, manuscriptFirstRefusal } from "../services/manuscriptFirst.js";
-import { recordPromptApproval, checkCallIsApproved, isGoGateEnabled, PromptApprovalError } from "../services/promptApproval.js";
+import { recordPromptApproval, checkCallIsApproved, isGoGateEnabled, PromptApprovalError, beatShapeProblem } from "../services/promptApproval.js";
 import { getChapterWorkflow, describeWorkflow, nextStepLine } from "../services/chapterWorkflow.js";
 import { renderProcessMarkdown, renderInstructions } from "../process/render.js";
 import { PROCESS_VERSION } from "../process/drafting.js";
@@ -1005,6 +1005,29 @@ export function registerWordArchitectTools(server: McpServer): void {
 
   // ---------------- voice studio (9 Dec) ----------------
   server.registerTool(
+    "set_voice_anchor",
+    {
+      title: "Set or Clear a Book's Voice Anchor",
+      description:
+        "Sets the short passage (80-350 words) Hanami gets with every call for this book as an example of the voice's rhythm and attitude, or clears it (text omitted). The passage must be copied exactly from one of this book's own saved chapters, chosen by the author; never from an audition or the style library, whose people and events leak into chapters. Optional: the voice rules alone are fine. Only when the author asked: authorWords, quoted. Free.",
+      inputSchema: {
+        bookId: z.string(),
+        text: z.string().optional().describe("The passage, copied exactly from a saved chapter; omit to clear the anchor"),
+        chapterNumbers: z.array(z.number().int()).optional().describe("Where the passage is (default: all saved chapters)"),
+        authorWords: z.string(),
+      },
+    },
+    async ({ bookId, text, chapterNumbers, authorWords }) => {
+      try {
+        const r = await setVoiceAnchor({ bookId, text: text ?? null, authorWords, chapterNumbers });
+        return textResult(r.note);
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
     "list_style_library",
     {
       title: "List the Style Library",
@@ -1167,17 +1190,16 @@ export function registerWordArchitectTools(server: McpServer): void {
     {
       title: "Approve a Voice Bible",
       description:
-        "Makes an auditioned voice bible version the book's style: Hanami and the reviewers use it from then on (it replaces any earlier style for that narrator). anchorText: a passage of 80-350 words the author liked, copied from one of this version's auditions, sent with every Hanami call as an example of rhythm and attitude (never content). With 800+ words of auditions the measured targets are set from them (setTargets false to keep the current ones). Only on the author's approval: authorWords, quoted.",
+        "Makes an auditioned voice bible version the book's style: Hanami and the reviewers use it from then on (it replaces any earlier style for that narrator). Hanami gets the rules only, never the example sentences (it copies examples into scenes as events), and only the voice of the narrator a call names. No anchor is taken here: an audition's content leaks into chapters; use set_voice_anchor later with a passage from a saved chapter. With 800+ words of auditions the measured targets are set from them (setTargets false to keep the current ones). Only on the author's approval: authorWords, quoted.",
       inputSchema: {
         bibleId: z.string(),
         authorWords: z.string(),
-        anchorText: z.string().optional(),
         setTargets: z.boolean().optional(),
       },
     },
-    async ({ bibleId, authorWords, anchorText, setTargets }) => {
+    async ({ bibleId, authorWords, setTargets }) => {
       try {
-        const r = await approveVoiceBible({ bibleId, authorWords, anchorText, setTargets });
+        const r = await approveVoiceBible({ bibleId, authorWords, setTargets });
         return textResult(`Approved ${r.bible.narrator || "narrator"} voice v${r.bible.version}.\n\n${r.notes.join("\n\n")}`);
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
@@ -1362,6 +1384,8 @@ export function registerWordArchitectTools(server: McpServer): void {
         if (refusal) return errorResult(refusal);
         const craftRefusal = await craftSkillsRefusal("Sending this to Hanami", bookId, `${sceneBeat}\n\n${compiledContext}`, "beat");
         if (craftRefusal) return errorResult(craftRefusal);
+        const thinBeat = beatShapeProblem(sceneBeat);
+        if (thinBeat) return errorResult(thinBeat);
         let goNote = "";
         if (isGoGateEnabled()) {
           try {
@@ -1374,7 +1398,7 @@ export function registerWordArchitectTools(server: McpServer): void {
         }
         // The book's agreed style when it has one (it replaces the writer's
         // Writing Voice for this book), else the Writing Voice.
-        const voiceSection = (await resolveStyleSection(userId, bookId)).section;
+        const voiceSection = (await resolveStyleSection(userId, bookId, `${compiledContext}\n${sceneBeat}`)).section;
         const effectiveContext = voiceSection ? [voiceSection, compiledContext].join("\n\n---\n\n") : compiledContext;
 
         // The book's narration switch, if configured: standard wording goes

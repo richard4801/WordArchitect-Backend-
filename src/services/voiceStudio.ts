@@ -1,7 +1,7 @@
 import { getSupabaseClient } from "../lib/supabaseClient.js";
 import { verifyCitation, type Citation } from "./styleLibrary.js";
 import { measureStyle, deriveRanges, describeMetrics, renderTargets, MIN_SOURCE_WORDS, type StyleMetrics, type StyleTargets } from "../lib/styleMetrics.js";
-import { buildTargetsSection } from "./bookStyle.js";
+import { buildTargetsSection, stripVoiceExamples, loadChaptersText } from "./bookStyle.js";
 import { buildSystemPrompt } from "../routes/generateProse.js";
 import { appendNarrationReminder, type NarrationSetting } from "../lib/narration.js";
 import { getBookNarrationSetting } from "./narrationSetting.js";
@@ -201,7 +201,8 @@ export async function auditionVoice(
   if (!clean(p.authorWords)) throw new VoiceStudioError("authorWords is required: the author's go for this audition, quoted. Nothing goes to Hanami without it.");
   const narration = deps.narration ? await deps.narration(bible.book_id) : await getBookNarrationSetting(bible.book_id);
   const targets = deps.targets ? await deps.targets(bible.book_id) : null;
-  const style = `## This Book's Voice — Write In This Voice\n\n${renderVoiceBible(bible)}`;
+  // Rules only, as drafting sends them: example sentences get copied as events.
+  const style = `## This Book's Voice — Write In This Voice\n\n${stripVoiceExamples(renderVoiceBible(bible))}`;
   const context = [style, buildTargetsSection(targets)].filter(Boolean).join("\n\n");
   const systemPrompt = buildSystemPrompt(context, narration);
   const beat = `${scene}\n\nWrite ${AUDITION_WORDS} of this scene, in the voice above. Invent no backstory beyond what the scene needs.`;
@@ -246,20 +247,10 @@ export async function approveVoiceBible(p: ApproveParams, store: VoiceStore = su
   const notes: string[] = [];
   const patch: Record<string, unknown> = {};
 
-  const anchor = clean(p.anchorText);
-  if (anchor) {
-    const n = wc(anchor);
-    if (n < MIN_ANCHOR_WORDS || n > MAX_ANCHOR_WORDS) throw new VoiceStudioError(`The anchor should be ${MIN_ANCHOR_WORDS} to ${MAX_ANCHOR_WORDS} words; got ${n}.`);
-    const a = normWords(anchor).join(" ");
-    if (!auditions.some((x) => normWords(x.text).join(" ").includes(a))) {
-      throw new VoiceStudioError("The anchor must be copied from one of this version's auditions (Hanami's own words in this voice). Library samples are never sent to Hanami.");
-    }
-    patch.voice_anchor = anchor;
-    notes.push(`Voice anchor set (${n} words); Hanami gets it with every call as an example of rhythm and attitude, never of content.`);
-  } else {
-    notes.push("No anchor set; the rules alone guide Hanami. Pass anchorText (a passage from an audition the author liked) to add one.");
-  }
-
+  // The anchor is no longer set at approval from an audition (LEARNINGS
+  // 2026-12-09: an audition's mare and stable boy leaked into a chapter); it
+  // is chosen later from the book's own saved chapters with setVoiceAnchor.
+  if (clean(p.anchorText)) throw new VoiceStudioError("anchorText is no longer taken at approval: an audition's content leaks into chapters. Approve without it; once the author has a saved chapter they like, set_voice_anchor takes a passage from it.");
   // Every approved voice of the book, one per narrator, makes up the style.
   const all = await store.listBibles(bible.book_id);
   const approved = all.filter((b) => b.status === "approved" && b.narrator !== bible.narrator);
@@ -293,7 +284,8 @@ export const VOICE_STUDIO_METHOD = [
   `2. propose_voice_bible: ${MIN_RULES} to ${MAX_RULES} numbered rules (about a dozen), each a concrete, checkable instruction with an original example sentence and at least one citation { path, quote } copied exactly from the library. Show the author the rules and say where each came from.`,
   "3. Ask the author for a neutral scene (not a plot moment of the book) and their go, then audition_voice. Show Hanami's passage exactly as written.",
   "4. record_voice_reaction with the author's words. Revise: propose_voice_bible again with changeNotes saying which reaction and which evidence drove each change. Audition again. Repeat until the author says it's right.",
-  "5. approve_voice_bible with the author's words, an anchor passage they liked from an audition, and (with 800+ audition words) the measured targets.",
+  "5. approve_voice_bible with the author's words (and, with 800+ audition words, the measured targets). Hanami gets the rules only; the example sentences stay here, because Hanami copies examples into scenes as events.",
+  "6. Later, once the author has a saved chapter they love, set_voice_anchor can take a passage from it as the anchor. Optional; never from an audition or the library.",
   "Never tell Hanami to write like a named author, and never send library samples to Hanami.",
 ].join("\n");
 
@@ -321,4 +313,34 @@ export function anchorLeaks(draft: string, anchor: string, run = 8): string[] {
     } else i++;
   }
   return hits;
+}
+
+// The voice anchor, chosen by the author from the book's OWN saved chapters
+// (never an audition, never the library), or cleared with text null.
+export async function setVoiceAnchor(
+  p: { bookId: string; text: string | null; authorWords: string; chapterNumbers?: number[] | undefined },
+  deps: { store?: VoiceStore; chaptersText?: (bookId: string, numbers: number[]) => Promise<string>; savedChapterNumbers?: (bookId: string) => Promise<number[]> } = {}
+): Promise<{ note: string }> {
+  const store = deps.store ?? supabaseVoiceStore;
+  if (!clean(p.authorWords)) throw new VoiceStudioError("authorWords is required: the author's choice, quoted.");
+  if (p.text === null || !clean(p.text)) {
+    await store.updateBook(p.bookId, { voice_anchor: null });
+    return { note: "Voice anchor cleared; Hanami gets the voice rules only." };
+  }
+  const text = clean(p.text);
+  const n = wc(text);
+  if (n < MIN_ANCHOR_WORDS || n > MAX_ANCHOR_WORDS) throw new VoiceStudioError(`The anchor should be ${MIN_ANCHOR_WORDS} to ${MAX_ANCHOR_WORDS} words; got ${n}.`);
+  const numbers = p.chapterNumbers?.length ? p.chapterNumbers : deps.savedChapterNumbers ? await deps.savedChapterNumbers(p.bookId) : await savedChapterNumbersOf(p.bookId);
+  const source = await (deps.chaptersText ?? loadChaptersText)(p.bookId, numbers);
+  if (!normWords(source).join(" ").includes(normWords(text).join(" "))) {
+    throw new VoiceStudioError("The anchor must be copied exactly from one of this book's saved chapters (the author's own text). Auditions and library samples are never used.");
+  }
+  await store.updateBook(p.bookId, { voice_anchor: text });
+  return { note: `Voice anchor set (${n} words, from the book's own chapters). Hanami gets it with every call as an example of rhythm, never of content.` };
+}
+
+async function savedChapterNumbersOf(bookId: string): Promise<number[]> {
+  const { data, error } = await getSupabaseClient().from("manuscript_chapters").select("number").eq("book_id", bookId);
+  if (error) throw new Error(`Failed to list chapters: ${error.message}`);
+  return (data ?? []).map((r) => r.number as number);
 }

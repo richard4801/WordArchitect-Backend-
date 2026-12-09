@@ -1,12 +1,14 @@
+import { styleForHanami, narratorHint } from "../src/services/bookStyle.js";
 import { applyRenames, findNames, renameBible, validateRenames } from "../src/services/characterRename.js";
 import { listLibrary, searchLibrary, verifyCitation } from "../src/services/styleLibrary.js";
-import { proposeVoiceBible, auditionVoice, recordVoiceReaction, approveVoiceBible, anchorLeaks, type VoiceStore, type VoiceBibleRow, type VoiceAuditionRow } from "../src/services/voiceStudio.js";
+import { proposeVoiceBible, auditionVoice, recordVoiceReaction, approveVoiceBible, anchorLeaks, setVoiceAnchor, type VoiceStore, type VoiceBibleRow, type VoiceAuditionRow } from "../src/services/voiceStudio.js";
 // Offline tests for the recorded Go, the per-chapter workflow and the process
 // module. In-memory stores: no API key, no database. Run: npm run test:workflow
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   recordPromptApproval,
+  beatShapeProblem,
   checkCallIsApproved,
   PromptApprovalError,
   type ApprovalStore,
@@ -97,8 +99,8 @@ function cardReviewStore(statuses: ReviewItemRow["status"][], opts: { targetType
 }
 
 const BEATS = [
-  { label: "M1 The hall empties", sceneBeat: "Continue, past tense, first person, two paragraphs. The hall empties. STOP at the doors.", compiledContext: "Narrator: Jace..." },
-  { label: "M2 The yard", sceneBeat: "Continue. He reaches the yard. STOP on him knowing her.", compiledContext: "Narrator: Jace... Story so far: ..." },
+  { label: "M1 The hall empties", sceneBeat: "Continue, past tense, first person, two paragraphs. The hall empties around Jace: the elders file out past him without a word, the last torch gutters, and he stays on the bench turning the iron ring over in his fingers. STOP at the doors.", compiledContext: "Narrator: Jace..." },
+  { label: "M2 The yard", sceneBeat: "Continue. He reaches the yard as the gate guards change; the woman by the well lifts her head, and the wind brings her scent across the frozen mud before he sees her face clearly. STOP on him knowing her.", compiledContext: "Narrator: Jace... Story so far: ..." },
 ];
 
 async function main() {
@@ -494,14 +496,18 @@ async function main() {
     assert.match(sent, /This Book's Voice[\s\S]*Rule number 1/);
     assert.match(sent, /first person/i);
     await recordVoiceReaction({ auditionId: audition.id, reaction: "Too cold, warm her up." }, store);
-    await assert.rejects(approveVoiceBible({ bibleId: v1.id, authorWords: "yes", anchorText: "I invented this anchor myself and it is not from any audition at all ".repeat(8) }, store), /copied from one of this version's auditions/);
     const anchor = SOURCE.split(/\s+/).slice(0, 120).join(" ");
-    const r = await approveVoiceBible({ bibleId: v1.id, authorWords: "That's her.", anchorText: anchor }, store);
+    await assert.rejects(approveVoiceBible({ bibleId: v1.id, authorWords: "yes", anchorText: anchor }, store), /no longer taken at approval/);
+    const r = await approveVoiceBible({ bibleId: v1.id, authorWords: "That's her." }, store);
+    // The anchor comes only from the book's own saved chapters.
+    const chaptersText = async () => SOURCE;
+    await assert.rejects(setVoiceAnchor({ bookId: "b2", text: "An audition line that was never in any chapter of the book ".repeat(8), authorWords: "this one" }, { store, chaptersText, savedChapterNumbers: async () => [1] }), /saved chapters/);
+    await setVoiceAnchor({ bookId: "b2", text: anchor, authorWords: "this one" }, { store, chaptersText, savedChapterNumbers: async () => [1] });
     assert.equal(bibles.get(v1.id)!.status, "approved");
     assert.match(String(books.get("b2")!.style_guide), /Rule number 1/);
     assert.equal(books.get("b2")!.voice_anchor, anchor);
     assert.ok((books.get("b2")!.style_targets as StyleTargets).ranges.sentMedian);
-    assert.ok(r.notes.some((x) => /anchor set/.test(x)));
+    assert.ok(r.notes.some((x) => /rules only|Approved|style/.test(x)));
     // The anchor reaches Hanami with the book's style, never with the Voice.
     assert.match(chooseStyleSection("Guide.", null, null, anchor).section, /Never Its Content[\s\S]*EXAMPLE START/);
     assert.doesNotMatch(chooseStyleSection(null, "Voice.", null, anchor).section, /EXAMPLE START/);
@@ -533,6 +539,24 @@ async function main() {
     assert.equal(b.rules[0]!.sources[0]!.quote, "Lyra in a quote");
     assert.throws(() => validateRenames([{ from: "A", to: "A" }]), /itself/);
     assert.deepEqual(findNames("no names here, Lyrical", ["Lyra"]), []);
+  });
+
+  await test("Beat shape: a boilerplate-only beat is refused; a real shape passes", async () => {
+    assert.ok(beatShapeProblem("Continue the story, past tense, first person (Tess), one paragraph, then STOP when Elliot points the camera at Celeste."));
+    assert.equal(beatShapeProblem(BEATS[0]!.sceneBeat), null);
+    await assert.rejects(
+      recordPromptApproval({ userId: "u", bookId: BOOK, chapterNumber: 594, cardReviewId: "card-rev", beats: [{ label: "thin", sceneBeat: "Continue, past tense, one paragraph, then STOP.", compiledContext: "" }], writerApproval: "Go" }, { store: approvalStore(), reviews: cardReviewStore(["passed"]), cardGate: true }),
+      /almost nothing about what happens/
+    );
+  });
+
+  await test("Voice to Hanami: example sentences stripped; only the named narrator's voice", () => {
+    const guide = "Narrator: Tess.\n\n1. Dry about hurt.\n   Like this: My elbow came up under his jaw.\n\n---\n\nNarrator: Corin.\n\n1. Clipped.\n   Like this: He drew the knife.";
+    const s = styleForHanami(guide, narratorHint("NARRATOR: Tess, eighteen. FIRST PERSON"));
+    assert.match(s, /Dry about hurt/);
+    assert.doesNotMatch(s, /elbow|Corin|knife/);
+    assert.match(styleForHanami(guide, null), /Corin/);
+    assert.doesNotMatch(styleForHanami(guide, null), /Like this/);
   });
 
   console.log(`\n${passed} passed`);

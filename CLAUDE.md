@@ -1054,6 +1054,13 @@ they have seen the exact prompts and said Go. It stays a chat rule (author,
   accepted prose, which can't exist when the card is approved. Every call is
   logged in `prompt_approval_calls` (beat, approved/rerun, reason, full
   prompt). `GO_GATE=off` disables the check.
+- **Beat shape** (`beatShapeProblem`, 9 Dec): `record_prompt_approval` and
+  `generate_prose_direct` refuse a sceneBeat with under 20 words of story once
+  the boilerplate ("continue", tense, person, length, STOP, parentheses) is set
+  aside. The beat is the last thing Hanami reads; the first Tess chapter's
+  one-line beats (all 18 would now be refused) left it inventing on 8 of 18
+  calls, while the previous session's beats (median 141 words; 1 of 108 would
+  be refused) carried the scene in order. `BEAT_SHAPE_GATE=off` disables it.
 - Limits, stated plainly: the backend can't prove the author said the quoted
   words, and Claude could label a new beat a rerun. Both are stored and shown
   to the author by `get_chapter_workflow`.
@@ -1195,16 +1202,28 @@ data". `src/services/styleLibrary.ts`, `src/services/voiceStudio.ts`, migration
   auditions their measurements become `style_targets`. Older versions for that
   narrator become `superseded`. A deliberate change of voice later is a new
   version approved the same way.
-- **The anchor** is sent with every Hanami call for the book (`buildAnchorSection`
-  via `chooseStyleSection`, only alongside the book's own style), framed as
-  "rhythm and attitude, never content". `generate_prose_direct` names any run
-  of 8+ words Hanami copied from it (`anchorLeaks`).
+- **What Hanami actually gets** (changed 9 Dec after the first Tess chapter,
+  LEARNINGS 2026-12-09): `styleForHanami` (`bookStyle.ts`) strips every
+  "Like this:" example sentence (Hanami copied one, an elbow to the jaw, into a
+  scene as an event) and, when the style holds several narrators' voices, sends
+  only the voice of the narrator named in the call (`narratorHint` reads the
+  "Narrator:" line of compiledContext, or the beat on `/generate-prose`).
+  `BOOK_STYLE_TOKEN_BUDGET` is 1,200 tokens. Auditions use the same rules-only
+  rendering.
+- **The anchor** is no longer taken at approval from an audition (an
+  audition's mare and stable boy leaked into chapter 1): `set_voice_anchor`
+  (MCP) / `POST /api/v1/books/:id/voice-anchor` sets it from a passage copied
+  exactly from the book's OWN saved chapters, or clears it. When set, it is
+  sent with every Hanami call for the book (`buildAnchorSection`, only
+  alongside the book's own style), framed as "rhythm and attitude, never
+  content", and `generate_prose_direct` names any run of 8+ words Hanami copied
+  from it (`anchorLeaks`).
 - **Setup**: a `voice_path` step after hard limits asks studio or quick
   questions; `studio` skips the quick style steps and ends setup pointing at
   `get_voice_studio`, which returns every version, audition and reaction plus
   the method.
-- `BOOK_STYLE_TOKEN_BUDGET` raised from 600 to 900 so a dozen rules with
-  examples fit.
+- `BOOK_STYLE_TOKEN_BUDGET` raised from 600 to 900, then 1,200 (one narrator's
+  rules, examples stripped).
 - **Renaming the cast** (`src/services/characterRename.ts`, REST only):
   `POST /api/v1/books/:id/rename-characters` `{ renames: [{ from, to }],
   bibleIds, codex? }` edits the listed voice bibles IN PLACE (narrator,

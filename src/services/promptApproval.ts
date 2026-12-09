@@ -144,6 +144,10 @@ export async function recordPromptApproval(
   if (params.beats.length === 0) throw new PromptApprovalError("Not recorded: at least one beat is required.");
   const empty = params.beats.findIndex((b) => !b.sceneBeat.trim());
   if (empty >= 0) throw new PromptApprovalError(`Not recorded: beat ${empty} has an empty sceneBeat.`);
+  for (const [i, b] of params.beats.entries()) {
+    const thin = beatShapeProblem(b.sceneBeat, `Beat ${i} ("${b.label}")`);
+    if (thin) throw new PromptApprovalError(`Not recorded: ${thin}`);
+  }
 
   let note = "";
   let cardReviewId: string | null = params.cardReviewId?.trim() || null;
@@ -267,4 +271,41 @@ export async function checkCallIsApproved(
 
 export function isGoGateEnabled(): boolean {
   return (process.env.GO_GATE ?? "on").toLowerCase() !== "off";
+}
+
+// ---------------------------------------------------------------------------
+// Beat shape (LEARNINGS 2026-12-09). The beat is the last thing Hanami reads,
+// so it has to carry what happens, in order. A beat that is only boilerplate
+// ("Continue the story, past tense, first person (Tess), one paragraph, then
+// STOP when ...") left Hanami to fill the scene, and it invented people and
+// events on 8 of 18 calls. Counted after removing the boilerplate; the
+// previous session's beats (median 141 words) all passed but one 8-word line.
+// ---------------------------------------------------------------------------
+export const MIN_BEAT_STORY_WORDS = 20;
+
+const BEAT_BOILERPLATE: RegExp[] = [
+  /\bcontinue(?:\s+the\s+(?:story|chapter|scene))?\b/gi,
+  /\b(?:simple\s+)?(?:past|present)\s+tense\b/gi,
+  /\b(?:first|third)\s+person\b/gi,
+  /\babout\s+\d[\d,]*\s*(?:to|-)\s*\d[\d,]*\s+words\b|\babout\s+\d[\d,]*\s+words\b/gi,
+  /\b(?:one|two|three|a few|a short|one or two|\d+)\s+(?:short\s+)?(?:paragraphs?|stretch|lines?|sentences?)\b/gi,
+  /\bthen\s+stop\b|\bstop\b/gi,
+  /\([^)]*\)/g,
+];
+
+export function beatStoryWords(sceneBeat: string): number {
+  let t = sceneBeat;
+  for (const re of BEAT_BOILERPLATE) t = t.replace(re, " ");
+  return (t.match(/[\p{L}\p{N}']+/gu) ?? []).length;
+}
+
+export function isBeatShapeGateEnabled(): boolean {
+  return (process.env.BEAT_SHAPE_GATE ?? "on").toLowerCase() !== "off";
+}
+
+export function beatShapeProblem(sceneBeat: string, label = "This beat"): string | null {
+  if (!isBeatShapeGateEnabled()) return null;
+  const n = beatStoryWords(sceneBeat);
+  if (n >= MIN_BEAT_STORY_WORDS) return null;
+  return `${label} tells Hanami almost nothing about what happens (${n} words of story once "continue, tense, person, length, STOP" are set aside; at least ${MIN_BEAT_STORY_WORDS} needed). Put the scene's shape in the beat itself, in order: who does what, what is said, what the narrator notices, then the exact STOP and what must not happen yet. The beat is the last thing Hanami reads; with only boilerplate there, it fills the gap with invented people and events.`;
 }

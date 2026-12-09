@@ -11,7 +11,7 @@
 // here: they are data in book_rulings, shown to every reviewer.
 // Bump PROCESS_VERSION whenever any of this changes.
 
-export const PROCESS_VERSION = "2026-12-09.2";
+export const PROCESS_VERSION = "2026-12-09.3";
 
 export interface ProcessStep {
   n: number;
@@ -158,17 +158,27 @@ export const NEW_PROJECT_RULES: string[] = [
 export const CALL_TEMPLATE = `compiledContext:
 Narrator: <POV name>, <first/third> person (<I, me / he, she>), <PAST/PRESENT> TENSE (<three example verbs>).
 [who they are, where they are, what they know right now]
-[hard facts for this beat, stated as facts]
+
+FACTS THAT MUST BE RIGHT:
+- <EVERY person who appears or is mentioned>: who they are to the narrator,
+  the back-story that bears on this scene (family, history, rank), what they
+  know right now, how they speak. Family members who exist and who doesn't.
+- <the place, the time, the objects in play>, stated as facts.
+- What has NOT happened yet / must NOT be revealed in this passage.
 No dashes. Figures of speech only if fresh. Never use <the book's banned words>.
 No invented names, hair or eye colours. No one-line paragraphs.
 [colour note: whose moment this is; give their angle]
 
 Story so far:
 [the last paragraph or two of ACCEPTED prose, verbatim]   <- the anchor
+[first call of a chapter: the previous chapter's last paragraphs; chapter 1:
+ the author's opening lines, or the first beat written by hand]
 
-sceneBeat:
-Continue, <tense>, <person>, <N> paragraphs, then STOP.
-[the beat as shape: what happens and what the narrator notices, in order]
+sceneBeat:   (the scene itself, in order; 20+ words of story, usually 100+)
+Begin/Continue in <name>'s voice, <person>, <TENSE>. <place, moment>.
+About <N> words, then STOP.
+Shape: [who comes in, who does what, what each one says (gist), what the
+narrator notices and thinks, in order: the whole passage, not a label]
 STOP <exact stop point>. <what must NOT happen yet>
 
 Also pass: userId, bookId, approvalId (and rerunOfBeat + rerunReason for a rerun).`;
@@ -176,7 +186,9 @@ Also pass: userId, bookId, approvalId (and rerunOfBeat + rerunReason for a rerun
 export const CALL_PRINCIPLES: string[] = [
   "One beat per call. Hanami's scope discipline drops sharply past about one paragraph's worth of instruction.",
   "An anchor in real prose. End compiledContext with actual accepted sentences, not a summary; a summary as \"story so far\" makes it run on into new scenes.",
-  "The beat goes in sceneBeat, never buried in compiledContext (it then treats the beat as already done and writes past it).",
+  "The beat goes in sceneBeat, never buried in compiledContext (it then treats the beat as already done and writes past it). The sceneBeat carries the whole shape of the passage in order, not a one-line \"continue, then STOP\": generate_prose_direct and record_prompt_approval refuse a beat with under 20 words of story. On the first Tess chapter, 18-word beats with the events moved into compiledContext had Hanami inventing on 8 of 18 calls; the previous session's beats ran a median 141 words.",
+  "A full FACTS THAT MUST BE RIGHT block every call: every person who appears or is mentioned, who they are to the narrator, the back-story that bears on the scene, what they know now. A bare list of who exists is not enough: whatever is missing (parents, an illness, a holiday, grades) Hanami makes up. This matters most on a new book, where nothing has been written yet.",
+  "A real story-so-far from the first call: the previous chapter's closing paragraphs, or for chapter 1 the author's opening lines. With nothing to continue from, Hanami skips the opening and invents.",
   "Explicit STOP and \"not yet\" lines, e.g. \"STOP on him knowing her. Do not describe any smell yet.\"",
   "Facts stated as facts (\"She is STILL FULLY CLOTHED\"); without them Hanami moves events early.",
   "Shape, not script: what happens and what the narrator notices; the wording is Hanami's.",
@@ -195,6 +207,8 @@ export const CORRECTION_KINDS: { kind: string; when: string }[] = [
 export const HANAMI_BEHAVIOUR: { behaviour: string; response: string }[] = [
   { behaviour: "Runs past the stop line into invented plot", response: "Discard; add a hard limit and an explicit STOP." },
   { behaviour: "Invents named characters", response: "Discard; beat in sceneBeat, anchored in prose; \"no invented names\" every call." },
+  { behaviour: "Invents family, back-story or events to fill gaps (parents, an illness, a holiday)", response: "Discard; state the missing facts in FACTS THAT MUST BE RIGHT and put the passage's events, in order, in the sceneBeat." },
+  { behaviour: "Copies example sentences or sample passages it was given as if they were events", response: "Never put example prose in a prompt (the backend already strips the voice bible's examples)." },
   { behaviour: "Tense and person drift", response: "Spell out the tense with example verbs; convert by hand when the content is good." },
   { behaviour: "Echoes the prompt (bracket notes come back as prose)", response: "Reject; rephrase the beat as plain shape." },
   { behaviour: "Invents physical detail (hair, eyes, scars, objects)", response: "Cut, and restate the ban every call." },
@@ -226,6 +240,7 @@ export const SAVING_RULES: string[] = [
 // What changed since the PDF was written (26 Nov), so a session working from
 // an old copy is corrected.
 export const CORRECTIONS: string[] = [
+  "Since 9 Dec (.3): the book's voice reaches Hanami as rules only, never the voice bible's example sentences (Hanami copied one, an elbow to the jaw, into a scene), and only the voice of the narrator named in the call. The anchor passage comes only from the book's own saved chapters (set_voice_anchor), never an audition. Beats need the scene's shape, at least 20 words of story.",
   "Hanami is Sao10K-L3.1-70B-Hanami-x1 on Infermatic (api.totalgpt.ai), called at temperature 1.3 with the provider's sampler preset (min_p 0.02, top_p 0.95, top_k 40, repetition penalty 1.05). The model name is not in the tool's response; it is fixed in the backend.",
   "generate_prose_direct requires bookId as well as userId. With bookId, the book's narration switch (POV + tense, when both are set on the book) is injected and the result is checked and corrected automatically.",
   "\"No similes\" is replaced by \"figures of speech only if fresh\".",

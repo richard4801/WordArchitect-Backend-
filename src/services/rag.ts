@@ -4,7 +4,7 @@ import { textMentionsAnyOf } from "../lib/textMatch.js";
 import { generateEmbedding } from "./embedding.js";
 import { expandSceneBeatConcepts } from "./queryExpansion.js";
 import { getWritingVoiceProfile } from "./writingVoice.js";
-import { getBookStyle, buildBookStyleSection, buildTargetsSection, buildAnchorSection } from "./bookStyle.js";
+import { getBookStyle, buildBookStyleSection, buildTargetsSection, buildAnchorSection, narratorHint } from "./bookStyle.js";
 import type { StyleTargets } from "../lib/styleMetrics.js";
 import type { CodexEntry, ManuscriptChunkMatch } from "../types/domain.js";
 
@@ -182,9 +182,10 @@ export function chooseStyleSection(
   bookStyle: string | null,
   voiceProfile: string | null,
   targets: StyleTargets | null = null,
-  anchor: string | null = null
+  anchor: string | null = null,
+  narratorText: string | null = null
 ): { section: string; source: "book" | "voice" | "none" } {
-  const base = bookStyle ? buildBookStyleSection(bookStyle) : buildVoiceSection(voiceProfile);
+  const base = bookStyle ? buildBookStyleSection(bookStyle, narratorText ? narratorHint(narratorText) : null) : buildVoiceSection(voiceProfile);
   const source = bookStyle ? "book" : base ? "voice" : "none";
   const targetSection = buildTargetsSection(targets);
   // The voice anchor (voice studio) belongs to the book's own style only.
@@ -192,9 +193,11 @@ export function chooseStyleSection(
   return { section: [base, anchorSection, targetSection].filter(Boolean).join("\n\n"), source };
 }
 
-export async function resolveStyleSection(userId: string, bookId: string): Promise<{ section: string; source: "book" | "voice" | "none" }> {
+// narratorText: the call's own text (compiledContext + sceneBeat, or the beat),
+// used to send only the voice of the narrator it names.
+export async function resolveStyleSection(userId: string, bookId: string, narratorText: string | null = null): Promise<{ section: string; source: "book" | "voice" | "none" }> {
   const { guide, targets, anchor } = await getBookStyle(bookId);
-  if (guide) return chooseStyleSection(guide, null, targets, anchor ?? null);
+  if (guide) return chooseStyleSection(guide, null, targets, anchor ?? null, narratorText);
   const voice = await getWritingVoiceProfile(userId);
   return chooseStyleSection(null, voice?.style_profile ?? null, targets);
 }
@@ -559,7 +562,7 @@ export async function assembleContextPayload(params: AssembleContextParams): Pro
   const [layer1, layer3Gathered, styleResolved] = await Promise.all([
     buildLayer1Codex(bookId, userSceneBeat),
     gatherLayer3Candidates(bookId, userSceneBeat),
-    includeVoice ? resolveStyleSection(userId, bookId) : Promise.resolve({ section: "", source: "none" as const }),
+    includeVoice ? resolveStyleSection(userId, bookId, userSceneBeat) : Promise.resolve({ section: "", source: "none" as const }),
   ]);
   const layer2 = buildLayer2RecentHistory(recentHistoryText);
   const instructions = buildChapterInstructionsSection(chapterInstructions, chapterAvoid);
