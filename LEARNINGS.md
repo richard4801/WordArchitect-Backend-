@@ -440,3 +440,16 @@ copyrighted samples can't leak into a book through imitation.
 citations and verify them server-side; and never let reference samples reach
 the generation model.
 
+
+## 2026-12-09 — Reader-community sources are unreachable from the build environment
+
+The genre voice research agent could not load Reddit, StoryGraph, All About
+Romance, Smexy Books or many Goodreads book pages, and found no GoodNovel,
+Dreame or Webnovel chapter comments. So the voice brief
+(docs/style-library/04_voice-dark-paranormal-serial.md) leans on review blogs,
+author blogs and one Wattpad comment study, and has no counts of person or
+tense in werewolf or dark romance.
+
+**Rule:** before commissioning research on what readers say, assume those
+community sites are unreachable here; ask the author to paste threads or
+comments if that evidence matters, and keep the brief's own gaps list honest.
