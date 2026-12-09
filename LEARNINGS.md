@@ -489,3 +489,28 @@ on 17 of 108. The logged calls (`GET /chapter-workflow`) show what changed:
 rules, not example sentences, and an anchor only if its content can't leak into
 the scene. When a drafting session starts going worse, compare the logged calls
 before guessing.
+
+## 2026-12-09 — Tested, not guessed: chapter openings fail with or without the voice; continuing from real prose holds
+
+After the beat-shape fix, the next Tess chapter-1 run still broke on its first
+call (present tense, invented lines, a Crown Prince joke, a note to the
+reader). Twelve controlled Hanami calls through the backend's own
+`/generate-prose/direct` (one at a time), using the exact logged prompt:
+- Opening beat with the voice section (3) and without it (3): all 6 broke
+  (invented parents, a ring, a husband, a uniform; ran 250-490 words; wrote
+  their own lead-up to the chapter's first line). The voice section is not the
+  main cause; rule 6 of Tess's voice naming "the Crown Prince" did supply that
+  one joke.
+- The NEXT beat with ~250 words of real chapter prose as the story so far
+  (3): all 3 followed the shape in order, past tense, and stopped at the stop
+  line; only small additions to trim (mascara, "princess").
+- The opening beat rewritten short and in first-person past (3): one came
+  back as the beat copied word for word, two ran off (a fight, a wedding,
+  stables). A shape written as prose gets echoed as prose.
+Correction to the entry above: the previous book's calls did NOT have more
+story-so-far (88 of 108 had none); and that session reran 78 of 108 calls, so
+openings breaking is not new. Hanami is weakest at the first call of a chapter.
+
+**Rule:** test a prompt change with a handful of sequential calls through
+`/generate-prose/direct` before claiming a cause; check a comparison claim
+against the logs before saying it to the author.
