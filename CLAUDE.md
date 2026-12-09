@@ -1211,8 +1211,9 @@ data". `src/services/styleLibrary.ts`, `src/services/voiceStudio.ts`, migration
   rules, examples, summary; status, approval and library citations
   untouched; no new version, audition or approval), and applies the same
   whole-word replacements to `books.style_guide`, the setup profile's
-  `povCharacters` and Codex entry titles (the new name is dropped from the
-  aliases). The anchor, targets, auditions and Codex descriptions are left
+  `povCharacters`, the measured targets' source label (shown in every style
+  check; the numbers are untouched) and Codex entry titles (the new name is
+  dropped from the aliases). The anchor, target numbers, auditions and Codex descriptions are left
   alone; the report warns when the anchor or other profile fields still
   hold an old name. `GET /api/v1/voice-studio?bookId=`; `DELETE
   /api/v1/voice-studio/bibles/:id` deletes drafts only, and refuses a draft

@@ -9,7 +9,7 @@ import type { VoiceBibleRow, VoiceRule } from "./voiceStudio.js";
 // are left alone, they quote the library, not the book), and the same
 // replacements are applied to the book's saved style text, the setup's POV
 // list and the Codex entry titles. The anchor passage and the measured
-// targets are deliberately untouched; the result reports any old name still
+// targets' numbers are deliberately untouched (only their source label is renamed); the result reports any old name still
 // found in the anchor so Hanami isn't shown it.
 
 export class RenameError extends Error {}
@@ -62,6 +62,7 @@ export interface RenameReport {
   bibles: { id: string; was: string; now: string; version: number; status: string }[];
   styleGuideChanged: boolean;
   povCharacters: { was: string[]; now: string[] } | null;
+  targetsLabel?: { was: string; now: string };
   codex: { id: string; was: string; now: string }[];
   warnings: string[];
 }
@@ -73,7 +74,7 @@ export async function renameBookCharacters(p: { bookId: string; renames: Rename[
   const fromNames = renames.map((r) => r.from);
 
   // 1. Check everything before writing anything.
-  const { data: book, error: be } = await sb.from("books").select("id, style_guide, project_profile, voice_anchor").eq("id", bookId).maybeSingle();
+  const { data: book, error: be } = await sb.from("books").select("id, style_guide, project_profile, voice_anchor, style_targets").eq("id", bookId).maybeSingle();
   if (be) throw new Error(`Failed to read the book: ${be.message}`);
   if (!book) throw new RenameError(`No book with id ${bookId}.`);
   const { data: allBibles, error: le } = await sb.from("voice_bibles").select("*").eq("book_id", bookId);
@@ -112,6 +113,17 @@ export async function renameBookCharacters(p: { bookId: string; renames: Rename[
     if (now.join("\n") !== was.join("\n")) {
       patch.project_profile = { ...profile, povCharacters: now };
       report.povCharacters = { was, now };
+    }
+  }
+  // The measured targets' source label (e.g. "voice studio auditions, Lyra
+  // v7") is shown in every style check; only the label changes, never the
+  // numbers.
+  const styleTargets = book.style_targets as { source?: string } | null;
+  if (styleTargets && typeof styleTargets.source === "string") {
+    const label = applyRenames(styleTargets.source, renames);
+    if (label !== styleTargets.source) {
+      patch.style_targets = { ...styleTargets, source: label };
+      report.targetsLabel = { was: styleTargets.source, now: label };
     }
   }
   if (Object.keys(patch).length) {
