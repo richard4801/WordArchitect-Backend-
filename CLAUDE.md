@@ -1128,6 +1128,38 @@ nothing"). `src/services/projectSetup.ts`, migration `038_project_setup.sql`
   /api/v1/books/:id` accepts `styleGuide`; `GET /api/v1/books/:id` returns
   `style_guide` and `project_profile`.
 
+## Measured Style Targets (from the author's Writing Style Library)
+
+Author's decision, 9 Dec, after sharing a Writing Style Library whose method is:
+models ignore adjectives ("long, flowing sentences"), so measure a real passage,
+turn the numbers into ranges, give the model the ranges, and measure every draft
+against them. `src/lib/styleMetrics.ts` is a TypeScript port of the library's
+measuring script; `npm run test:workflow` checks it against the Python
+script's own output on `scripts/fixtures-style.txt` (the port matched it on
+five real texts too). Migration `039_style_targets.sql` (`books.style_targets`).
+
+- **Targets**: `measureStyle` → `deriveRanges` (median sentence length, % of
+  sentences of 5 words or fewer, % of 25 or more, sentence-length variation,
+  % one-sentence paragraphs, -ly adverbs and similes per 1,000 words). A
+  source needs 800+ words (`MIN_SOURCE_WORDS`). Saved as `{ source,
+  measuredAt, sourceMetrics, ranges }`.
+- **Set by**: setup's `style_source` step (optional; chapters from any of the
+  author's books, or pasted text), or MCP `measure_style_source` (measures,
+  saves nothing) then `set_style_targets` (author's words quoted; individual
+  ranges can be overridden; `clear: true` removes them).
+- **Hanami gets them as numbers**: `chooseStyleSection` appends
+  `buildTargetsSection` to the book's style or the Writing Voice, so they
+  apply either way.
+- **Free drift check**: `generate_prose_direct` and `request_reviews` (prose
+  targets) end with `[Style check: ...]` (`checkStyleDrift` /
+  `formatDriftNote`), naming each metric outside its range. Not judged under
+  250 words; flagged "rough" under 800. A pointer, never a gate.
+- What the first measurement found (author's own chapters, read-only): the
+  book's rulings ask for long running sentences, but chapters 100-109,
+  400-409 and 594-609 measured a median sentence of 8-9 words, only 2-3% of
+  sentences 25 words or more, and the share of very short ones rising from
+  27% to 35% in the recent Hanami-drafted chapters. See LEARNINGS 2026-12-09.
+
 ## Collaboration Learnings
 
 A growing, per-writer (`user_id`, not `book_id`) record of what's actually

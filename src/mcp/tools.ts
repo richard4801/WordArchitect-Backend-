@@ -23,7 +23,8 @@ import {
 import { diffDrafts } from "../lib/textDiff.js";
 import { PrecheckError } from "../services/skillReview.js";
 import { startProjectSetup, answerProjectSetup, getProjectSetup, ProjectSetupError } from "../services/projectSetup.js";
-import { getBookStyleGuide } from "../services/bookStyle.js";
+import { getBookStyleGuide, getBookStyle, getBookStyleTargets, saveBookStyleTargets, loadChaptersText } from "../services/bookStyle.js";
+import { measureStyle, deriveRanges, describeMetrics, renderTargets, checkStyleDrift, formatDriftNote, MIN_SOURCE_WORDS, type StyleTargets, type TargetKey, type Range } from "../lib/styleMetrics.js";
 import { CRAFT_SKILL_KEYS, renderGuide, recordGuideLoad, craftSkillsRefusal, requiredGuides } from "../skills/guides.js";
 import { SKILLS, getSkill } from "../skills/registry.js";
 import type { SkillKey } from "../skills/types.js";
@@ -896,8 +897,10 @@ export function registerWordArchitectTools(server: McpServer): void {
     },
     async ({ bookId }) => {
       try {
-        const style = await getBookStyleGuide(bookId);
-        return textResult(style ?? "This book has no agreed style; the writer's personal Writing Voice applies.");
+        const { guide, targets } = await getBookStyle(bookId);
+        return textResult(
+          [guide ?? "This book has no agreed style; the writer's personal Writing Voice applies.", targets ? `\n${renderTargets(targets)}` : "\nNo measured targets set (measure_style_source, then set_style_targets)."].join("\n")
+        );
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }
@@ -922,6 +925,76 @@ export function registerWordArchitectTools(server: McpServer): void {
         const { error } = await getSupabaseClient().from("books").update({ style_guide: styleGuide.trim() || null, updated_at: new Date().toISOString() }).eq("id", bookId);
         if (error) return errorResult(`Failed to save the style: ${error.message}`);
         return textResult(`Saved the book's style ("${authorWords.trim()}"). Hanami and the reviewers use it from the next call.`);
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
+    "measure_style_source",
+    {
+      title: "Measure a Style Source",
+      description:
+        "Measures a passage the author has chosen as the model for a book's style (method from the author's Writing Style Library: models ignore adjectives like 'long, flowing', so measure real prose and give the model numbers). Pass chapter numbers from one of the author's books, or pasted text (at least 800 words; fewer gives unstable numbers). Returns the measurements and the target ranges that would be saved. Saves nothing: show the author, then call set_style_targets once they agree. Free (no model call).",
+      inputSchema: {
+        bookId: z.string().optional().describe("The book the chapters come from (with chapterNumbers)"),
+        chapterNumbers: z.array(z.number().int()).optional().describe("Chapters to measure together, e.g. the author's favourites"),
+        text: z.string().optional().describe("Or a pasted passage"),
+      },
+    },
+    async ({ bookId, chapterNumbers, text }) => {
+      try {
+        const source = text?.trim() ? text : bookId && chapterNumbers?.length ? await loadChaptersText(bookId, chapterNumbers) : "";
+        if (!source.trim()) return errorResult("Pass chapterNumbers with bookId, or text.");
+        const m = measureStyle(source);
+        if (m.words < MIN_SOURCE_WORDS) return errorResult(`Only ${m.words} words: a source needs at least ${MIN_SOURCE_WORDS} for stable numbers. Add chapters or paste more.`);
+        const preview: StyleTargets = { source: "this passage", measuredAt: new Date().toISOString(), sourceMetrics: m, ranges: deriveRanges(m) };
+        return textResult([describeMetrics(m), "", renderTargets(preview), "", "Nothing saved yet. Show the author; if they agree, call set_style_targets with the same source and their words."].join("\n"));
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
+    "set_style_targets",
+    {
+      title: "Set a Book's Measured Style Targets",
+      description:
+        "Saves measured style targets on a book, from the source the author agreed to (the same chapters or text you measured). Hanami then receives the ranges as numbers on every call for this book, and every draft and chapter review is measured against them for free. Only after the author agreed in this conversation; authorWords is their words, quoted. ranges optionally overrides individual ranges the author changed (e.g. { \"pctLongSentences\": { \"min\": 12, \"max\": 25 } }). Pass clear: true to remove the targets.",
+      inputSchema: {
+        bookId: z.string().describe("The book the targets are for"),
+        sourceBookId: z.string().optional().describe("The book the source chapters come from, if not this one"),
+        chapterNumbers: z.array(z.number().int()).optional(),
+        text: z.string().optional(),
+        sourceLabel: z.string().optional().describe("How to name the source, e.g. 'the author's chapters 120-124'"),
+        ranges: z.record(z.string(), z.object({ min: z.number(), max: z.number() })).optional(),
+        authorWords: z.string().describe("The author's agreement, quoted exactly"),
+        clear: z.boolean().optional(),
+      },
+    },
+    async ({ bookId, sourceBookId, chapterNumbers, text, sourceLabel, ranges, authorWords, clear }) => {
+      try {
+        if (!authorWords.trim()) return errorResult("authorWords is required: the author's agreement, quoted.");
+        if (clear) {
+          await saveBookStyleTargets(bookId, null);
+          return textResult("Removed this book's measured style targets.");
+        }
+        const source = text?.trim() ? text : chapterNumbers?.length ? await loadChaptersText(sourceBookId ?? bookId, chapterNumbers) : "";
+        if (!source.trim()) return errorResult("Pass chapterNumbers or text.");
+        const m = measureStyle(source);
+        if (m.words < MIN_SOURCE_WORDS) return errorResult(`Only ${m.words} words; a source needs at least ${MIN_SOURCE_WORDS}.`);
+        const derived = deriveRanges(m);
+        for (const [k, r] of Object.entries(ranges ?? {})) {
+          if (!(k in derived)) return errorResult(`Unknown range "${k}". Known: ${Object.keys(derived).join(", ")}.`);
+          if (r.min > r.max) return errorResult(`Range ${k}: min is above max.`);
+          derived[k as TargetKey] = r as Range;
+        }
+        const label = sourceLabel?.trim() || (chapterNumbers?.length ? `chapters ${chapterNumbers.join(", ")}` : "a passage the author chose");
+        const targets: StyleTargets = { source: label, measuredAt: new Date().toISOString(), sourceMetrics: m, ranges: derived };
+        await saveBookStyleTargets(bookId, targets);
+        return textResult([`Saved ("${authorWords.trim()}").`, renderTargets(targets), "", "Hanami receives these from its next call for this book; drafts and chapter reviews are measured against them."].join("\n"));
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }
@@ -1152,8 +1225,11 @@ export function registerWordArchitectTools(server: McpServer): void {
         // not a verdict. The real anti-slop review (and every other skill) runs
         // through request_reviews, which save_manuscript_scene requires.
         const slopNoteFor = (text: string) => formatSlopScanNote(scanForSlop(text));
+        // Free style-drift check against the book's measured targets, if set.
+        const styleTargets = await getBookStyleTargets(bookId).catch(() => null);
+        const driftNoteFor = (text: string) => (styleTargets ? formatDriftNote(checkStyleDrift(text, styleTargets), styleTargets) : "");
         const withNarrationNote = (text: string) => {
-          const notes = [narrationNote, slopNoteFor(text), goNote].filter(Boolean);
+          const notes = [narrationNote, slopNoteFor(text), driftNoteFor(text), goNote].filter(Boolean);
           return notes.length ? `${text}\n\n${notes.join("\n\n")}` : text;
         };
 
@@ -1192,7 +1268,7 @@ export function registerWordArchitectTools(server: McpServer): void {
 
         const slopNote = slopNoteFor(finalText);
         return textResult(
-          [finalText, `[Ghost Editor: ${notes.join(" ")}]`, narrationNote, slopNote, goNote].filter(Boolean).join("\n\n")
+          [finalText, `[Ghost Editor: ${notes.join(" ")}]`, narrationNote, slopNote, driftNoteFor(finalText), goNote].filter(Boolean).join("\n\n")
         );
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
@@ -1401,8 +1477,11 @@ export function registerWordArchitectTools(server: McpServer): void {
         }
         const { review, items, launches } = requested;
         const skipped = items.filter((i) => i.status === "not_applicable" && !/^Not requested/.test(i.reason ?? "")).map((i) => `${i.brief.title} (${i.reason})`);
+        const reviewTargets = targetType === "beat_card" ? null : await getBookStyleTargets(bookId).catch(() => null);
+        const reviewDrift = reviewTargets ? formatDriftNote(checkStyleDrift(text, reviewTargets), reviewTargets) : "";
         const body = [
           `reviewId: ${review.id}`,
+          reviewDrift ? `${reviewDrift} Show the author.` : "",
           `${launches.length} reviewer(s) to launch. Spawn ONE separate subagent per prompt below, passing the prompt verbatim; run them in parallel. Do not review the text yourself and do not submit verdicts yourself.`,
           ...launches.map((l, n) => `\n--- Reviewer ${n + 1}: ${l.title} (briefId ${l.briefId}) ---\n${l.prompt}`),
           skipped.length ? `\nNot applicable here: ${skipped.join("; ")}.` : "",

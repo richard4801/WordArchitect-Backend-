@@ -4,7 +4,8 @@ import { textMentionsAnyOf } from "../lib/textMatch.js";
 import { generateEmbedding } from "./embedding.js";
 import { expandSceneBeatConcepts } from "./queryExpansion.js";
 import { getWritingVoiceProfile } from "./writingVoice.js";
-import { getBookStyleGuide, buildBookStyleSection } from "./bookStyle.js";
+import { getBookStyle, buildBookStyleSection, buildTargetsSection } from "./bookStyle.js";
+import type { StyleTargets } from "../lib/styleMetrics.js";
 import type { CodexEntry, ManuscriptChunkMatch } from "../types/domain.js";
 
 // The hard ceiling from CLAUDE.md's Strict Context Boundary: Layer 1 + 2 +
@@ -176,17 +177,23 @@ export function buildVoiceSection(styleProfile: string | null): string {
 // The one style section a Hanami call gets (author's decision, 5 Dec): the
 // book's agreed style when it has one (New Project Setup), which REPLACES the
 // writer's personal Writing Voice for that book; otherwise the Writing Voice.
-export function chooseStyleSection(bookStyle: string | null, voiceProfile: string | null): { section: string; source: "book" | "voice" | "none" } {
-  if (bookStyle) return { section: buildBookStyleSection(bookStyle), source: "book" };
-  const voice = buildVoiceSection(voiceProfile);
-  return { section: voice, source: voice ? "voice" : "none" };
+// The book's measured targets (9 Dec), when set, are appended either way.
+export function chooseStyleSection(
+  bookStyle: string | null,
+  voiceProfile: string | null,
+  targets: StyleTargets | null = null
+): { section: string; source: "book" | "voice" | "none" } {
+  const base = bookStyle ? buildBookStyleSection(bookStyle) : buildVoiceSection(voiceProfile);
+  const source = bookStyle ? "book" : base ? "voice" : "none";
+  const targetSection = buildTargetsSection(targets);
+  return { section: [base, targetSection].filter(Boolean).join("\n\n"), source };
 }
 
 export async function resolveStyleSection(userId: string, bookId: string): Promise<{ section: string; source: "book" | "voice" | "none" }> {
-  const bookStyle = await getBookStyleGuide(bookId);
-  if (bookStyle) return chooseStyleSection(bookStyle, null);
+  const { guide, targets } = await getBookStyle(bookId);
+  if (guide) return chooseStyleSection(guide, null, targets);
   const voice = await getWritingVoiceProfile(userId);
-  return chooseStyleSection(null, voice?.style_profile ?? null);
+  return chooseStyleSection(null, voice?.style_profile ?? null, targets);
 }
 
 // Layer 1 — Codex (Explicit Match): scans the scene beat for known

@@ -11,7 +11,7 @@
 // here: they are data in book_rulings, shown to every reviewer.
 // Bump PROCESS_VERSION whenever any of this changes.
 
-export const PROCESS_VERSION = "2026-12-05.3";
+export const PROCESS_VERSION = "2026-12-09.1";
 
 export interface ProcessStep {
   n: number;
@@ -150,6 +150,7 @@ export const NEW_PROJECT_RULES: string[] = [
   "When the author starts a new book, call start_project_setup. The backend gives you ONE question at a time; ask only that question, in your own words, and wait. Never list or preview questions.",
   "Record each answer with answer_project_setup (their words quoted, plus the values the question names). The book is created at the title; POV and tense switch on the narration check; hard limits become story rulings; chapter length becomes a ruling.",
   "Once the author has said what the story is about, load the craft guides the premise calls for and agree the project's writing style with them one decision at a time, each with a one-line example. The approved style is saved to the book and replaces the personal Writing Voice for that book, for Hanami and the reviewers.",
+  "Setup also asks which writing the style should be modelled on (chapters the author loves, or a pasted passage of 800+ words). The backend measures it and saves ranges (sentence lengths, short and long sentences, one-line paragraphs, adverbs, similes) that Hanami receives as numbers. Explain the numbers to the author in plain words. For an existing book, measure_style_source then set_style_targets does the same.",
   "Setup ends with the book ready. Don't start planning on your own; follow the conversation, and suggest the Planning Engine only when the author seems to have nothing to go on.",
 ];
 
@@ -230,6 +231,7 @@ export const CORRECTIONS: string[] = [
   "The gatekeeper and the craft skills now run as backend-defined reviewers: request_reviews returns one launch prompt per skill; launch one subagent per prompt; each subagent calls get_review_brief and submit_review_verdict itself.",
   "Banned terms are fixed sentence by sentence by a backend editor (Ghost Editor) before the text reaches you; the response says what it changed and warns about anything it couldn't fix.",
   "Every Hanami call needs a recorded Go (record_prompt_approval) and every save needs a review of the exact text.",
+  "9 Dec: a book can carry measured style targets; every Hanami draft and every chapter review ends with a free style check against them ([Style check: ...]). Treat drift like the anti-slop note: a pointer to fix with a narrow rerun or show the author, not a verdict.",
   "5 Dec: only the gatekeeper runs by default; craft reviewers run when the author names them; the author's words alone override a block; re-reviews after fixes cover only the changed paragraphs; a free pre-check runs first; story rulings can BLOCK, style rulings only FLAG; the craft skills are Claude's own writing guides, loaded before writing; the heat skill is renamed smut and rebuilt from new research on how to write sex scenes; banned terms are fixed in the text at every save, not only in Hanami's output (the result says what changed: tell the author).",
 ];
 

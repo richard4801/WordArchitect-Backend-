@@ -405,3 +405,21 @@ until setup created the book itself.
 **Rule:** when the author asks for a conversational behaviour (ordering,
 pacing, one-at-a-time), enforce it with what the server reveals and accepts,
 not with wording in a tool description.
+
+## 2026-12-09 — A style rule nobody measures drifts: "long running sentences" vs. the numbers
+
+The book's rulings and the drafting process have asked for "long running
+sentences" and "no choppy prose" since the start. Running the author's Writing
+Style Library measuring script on the saved manuscript showed the opposite and
+getting worse: median sentence 8-9 words, 2-3% of sentences 25 words or more
+(the library's human samples run 15-20%), and very short sentences (5 words or
+fewer) rising from 27% (ch 100-109) to 35% (ch 594-609, Hanami-drafted and
+Claude-corrected). Every reviewer and prompt carried the rule in words; none
+could see the drift, because an adjective can't be checked. Caveats: the
+splitter is approximate, and it isn't known which older chapters were drafted
+by the author or by Hanami.
+
+**Rule:** any style rule that can be counted should be stated as a range and
+measured on every draft (the free style check), not restated as an adjective.
+When porting a measuring script, test the port against the original's own
+output on the same text before trusting it.

@@ -20,6 +20,11 @@ import { SKILLS } from "../src/skills/registry.js";
 import { startProjectSetup, answerProjectSetup, ProjectSetupError, SETUP_STEPS, type SetupStore, type ProjectSetupRow, type ProjectProfile } from "../src/services/projectSetup.js";
 import { chooseStyleSection } from "../src/services/rag.js";
 import { runPrecheck } from "../src/skills/precheck.js";
+import { measureStyle, deriveRanges, checkStyleDrift, formatDriftNote, renderTargets, type StyleTargets } from "../src/lib/styleMetrics.js";
+
+// A source passage for setup tests: the fixture repeated past 800 words.
+const FIXTURE = readFileSync(new URL("./fixtures-style.txt", import.meta.url), "utf8");
+const SOURCE = Array(6).fill(FIXTURE).join("\n\n");
 
 let passed = 0;
 async function test(name: string, fn: () => Promise<void> | void) {
@@ -297,6 +302,8 @@ async function main() {
       async updateBook(id, patch) { books.set(id, { ...books.get(id)!, ...patch }); },
       async getProfile(id) { return (books.get(id)?.project_profile ?? {}) as ProjectProfile; },
       async addRuling(bookId, ruling, category) { rulings.push({ bookId, ruling, category }); },
+      async loadSourceText() { return SOURCE; },
+      async saveTargets(id, t) { books.set(id, { ...books.get(id)!, style_targets: t }); },
     };
     return { store, books, rulings };
   }
@@ -326,6 +333,12 @@ async function main() {
     r = await say("GoodNovel, 1,000 to 1,500 words", { platform: "GoodNovel", minWords: 1000, maxWords: 1500 });
     assert.ok(rulings.some((x) => x.ruling === "Chapters of about 1000 to 1500 words; splits are welcome." && x.category === "house_rule"));
     r = await say("No limits", { limits: [] }, true);
+    assert.match(r.prompt, /which writing the style should be modelled on/);
+    await assert.rejects(say("this bit", { text: "Too short." }), /at least 800/);
+    r = await say("Use my chapters 3 to 5 from the last book", { sourceBookId: "old-book", chapterNumbers: [3, 4, 5], sourceLabel: "the author's chapters 3-5" });
+    assert.match(r.applied, /Measured the author's chapters 3-5/);
+    assert.ok((books.get(bookId)!.style_targets as StyleTargets).ranges.pctLongSentences);
+    assert.match(r.prompt, /Fit the decision to the measured targets[\s\S]*share of long sentences/);
     // Style decisions, one at a time; the sex-scene step appears because heat is explicit.
     const styleIds: string[] = [];
     while (!r.done && !/Final style check/.test(r.prompt)) {
@@ -350,6 +363,7 @@ async function main() {
     let r = await say({ title: "T" });
     for (const v of [{ premise: "p" }, { genre: "g" }, { pov: "third" }, { tense: "present" }, { heat: "closed-door" }, { tone: "light" }, { platform: "x" }]) r = await say(v);
     r = await say({}, true);
+    r = await say({}, true);
     const ids: string[] = [];
     while (!/Final style check/.test(r.prompt)) { ids.push(SETUP_STEPS[r.setup.step_index]!.id); r = await say({ decision: "d" }); }
     assert.ok(!ids.includes("style_sex"));
@@ -362,6 +376,7 @@ async function main() {
     let r = await answerProjectSetup({ setupId: setup.id, answer: "T", values: { title: "T" } }, { store });
     for (const v of [{ premise: "p" }, { genre: "g" }, { pov: "first" }, { tense: "past" }, { heat: "none" }, { tone: "t" }, { platform: "x" }]) r = await answerProjectSetup({ setupId: setup.id, answer: "x", values: v }, { store });
     r = await answerProjectSetup({ setupId: setup.id, answer: "none", values: {}, skip: true }, { store });
+    r = await answerProjectSetup({ setupId: setup.id, answer: "no source", values: {}, skip: true }, { store });
     await assert.rejects(answerProjectSetup({ setupId: setup.id, answer: "ok", values: { decision: "d" } }, { store, craftGate: gate }), /load smut/);
     const again = await startProjectSetup("u3", { store });
     assert.equal(again.setup.id, setup.id);
@@ -379,6 +394,39 @@ async function main() {
     const ok = "Isla\n\n" + "word ".repeat(1100) + "\n\n* * *";
     assert.deepEqual(runPrecheck(ok, "prose_chapter", ["Chapters of about 1000 to 1500 words; splits are welcome."]), []);
     assert.equal(runPrecheck("Isla\n\nshort\n\n* * *", "prose_chapter", ["Chapters of about 1000 to 1500 words; splits are welcome."])[0]?.check, "length");
+  });
+
+  // ---------------- measured style (Writing Style Library method) ----------------
+  await test("Style metrics: the port matches the library's Python script on the fixture", () => {
+    // Expected values from running the library's measure.py on scripts/fixtures-style.txt.
+    const m = measureStyle(FIXTURE);
+    assert.deepEqual(
+      [m.words, m.sentences, m.sentMedian, m.burstiness, m.pctShortSentences, m.pctLongSentences, m.pctOneSentenceParas, m.dialogueSharePct, m.lyAdverbsPer1k, m.similesPer1k, m.emDashPer1k, m.paraMedian],
+      [168, 13, 9, 0.88, 31, 23, 50, 15, 11.9, 11.9, 0, 24]
+    );
+  });
+
+  await test("Style targets: ranges come from the source; drift is reported against them", () => {
+    const src = measureStyle(SOURCE);
+    const t: StyleTargets = { source: "the fixture", measuredAt: "", sourceMetrics: src, ranges: deriveRanges(src) };
+    assert.match(renderTargets(t), /share of long sentences \(25 words or more\), %: \d+ to \d+/);
+    // A choppy draft: many very short sentences, none long.
+    const choppy = Array(60).fill("He stopped. She looked. Nobody spoke. The door shut.").join("\n\n");
+    const r = checkStyleDrift(choppy, t);
+    assert.ok(r.drift.some((d) => d.key === "pctShortSentences" && d.direction === "too high"));
+    assert.ok(r.drift.some((d) => d.key === "pctLongSentences" && d.direction === "too low"));
+    assert.match(formatDriftNote(r, t), /very short sentences.*too high/);
+    // The source itself sits inside its own ranges; a tiny draft isn't judged.
+    assert.equal(checkStyleDrift(SOURCE, t).drift.length, 0);
+    assert.equal(formatDriftNote(checkStyleDrift("Short.", t), t), "");
+  });
+
+  await test("Style: measured targets reach Hanami whether the book has its own style or uses the Voice", () => {
+    const src = measureStyle(SOURCE);
+    const t: StyleTargets = { source: "the fixture", measuredAt: "", sourceMetrics: src, ranges: deriveRanges(src) };
+    assert.match(chooseStyleSection("Plain.", null, t).section, /This Book's Style[\s\S]*Measured Style Targets/);
+    assert.match(chooseStyleSection(null, "Voice.", t).section, /Writer's Voice[\s\S]*Measured Style Targets/);
+    assert.doesNotMatch(chooseStyleSection(null, "Voice.").section, /Measured/);
   });
 
   console.log(`\n${passed} passed`);

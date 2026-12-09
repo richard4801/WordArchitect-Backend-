@@ -2,6 +2,8 @@ import { getSupabaseClient } from "../lib/supabaseClient.js";
 import { normalizePov, normalizeTense } from "../lib/narration.js";
 import { addBookRuling } from "./bookRulings.js";
 import { craftSkillsRefusal } from "../skills/guides.js";
+import { measureStyle, deriveRanges, renderTargets, describeMetrics, MIN_SOURCE_WORDS, type StyleTargets } from "../lib/styleMetrics.js";
+import { loadChaptersText, saveBookStyleTargets } from "./bookStyle.js";
 
 // New Project Setup (author's decision, 5 Dec): "when a new project is
 // started, Claude should set the POV and other things by asking questions ...
@@ -48,6 +50,8 @@ export interface ProjectProfile {
   maxWords?: number;
   limits?: string[];
   style?: Record<string, string>;
+  // The measured targets, rendered, once a style source was measured.
+  styleTargets?: string;
 }
 
 const EXPLICIT = /explicit|graphic|open[- ]door|high|steamy|spicy|smut|erotic/i;
@@ -86,6 +90,13 @@ export const SETUP_STEPS: SetupStep[] = [
     kind: "fact",
     ask: "anything that must never happen or be shown in this book (hard limits); it's fine to have none",
     values: '{ "limits": ["..."] }  (empty array for none)',
+    optional: true,
+  },
+  {
+    id: "style_source",
+    kind: "fact",
+    ask: "which writing the style should be modelled on: chapters of one of their own books they love (which book and chapters), or a passage they paste (at least 800 words). The backend measures it (sentence lengths, short and long sentences, one-line paragraphs, adverbs, similes) and those numbers become targets Hanami aims at; it's fine to have none",
+    values: '{ "sourceBookId": "<book the chapters are in>", "chapterNumbers": [0], "sourceLabel": "<how to name it>" }  or  { "text": "<the pasted passage>", "sourceLabel": "..." }',
     optional: true,
   },
   { id: "style_narration", kind: "style", ask: "the narration: how close the narrator's voice sits, how much of their inner thought we hear, how plain or lush the language is", values: '{ "decision": "<the agreed decision, as an instruction>" }' },
@@ -147,6 +158,8 @@ export interface SetupStore {
   updateBook(id: string, patch: Record<string, unknown>): Promise<void>;
   getProfile(bookId: string): Promise<ProjectProfile>;
   addRuling(bookId: string, ruling: string, category: string, source: string): Promise<void>;
+  loadSourceText(bookId: string, chapterNumbers: number[]): Promise<string>;
+  saveTargets(bookId: string, targets: StyleTargets): Promise<void>;
 }
 
 export const supabaseSetupStore: SetupStore = {
@@ -199,6 +212,8 @@ export const supabaseSetupStore: SetupStore = {
   async addRuling(bookId, ruling, category, source) {
     await addBookRuling({ bookId, ruling, category, source });
   },
+  loadSourceText: loadChaptersText,
+  saveTargets: saveBookStyleTargets,
 };
 
 export class ProjectSetupError extends Error {}
@@ -234,6 +249,7 @@ export function describeStep(setup: ProjectSetupRow, profile: ProjectProfile): s
   } else if (step.kind === "style") {
     lines.push(
       `Style decision: ${step.ask}.`,
+      ...(profile.styleTargets ? [`Fit the decision to the measured targets the author chose:\n${profile.styleTargets}`] : []),
       "Before proposing, make sure you have loaded the craft guides this premise calls for (list_craft_skills with the premise names them; get_craft_skill loads each). Then propose ONE concrete decision for this, fitted to the premise, genre, POV, heat and tone the author gave, with a one-line example sentence in that style. Ask the author to accept it or change it, then STOP and wait. Record the decision exactly as agreed, written as an instruction a writer could follow."
     );
   } else {
@@ -376,6 +392,19 @@ export async function answerProjectSetup(params: AnswerParams, deps: AnswerDeps 
         profile.limits = limits;
         for (const l of limits) await store.addRuling(bookId!, l, "ruling", "project setup (hard limit)");
         applied = limits.length ? `${limits.length} hard limit(s) saved as story rulings (the gatekeeper blocks on them).` : "No hard limits.";
+        break;
+      }
+      case "style_source": {
+        const chapters = Array.isArray(values.chapterNumbers) ? (values.chapterNumbers as unknown[]).map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+        const text = str(values.text) ?? (chapters.length ? await store.loadSourceText(str(values.sourceBookId) ?? bookId!, chapters) : "");
+        if (!text) throw new ProjectSetupError("Pass values.chapterNumbers (with sourceBookId if the chapters are in another book) or values.text; or skip if the author has no source.");
+        const m = measureStyle(text);
+        if (m.words < MIN_SOURCE_WORDS) throw new ProjectSetupError(`That source is only ${m.words} words; it needs at least ${MIN_SOURCE_WORDS} for stable numbers. Ask for more chapters or a longer passage.`);
+        const label = str(values.sourceLabel) ?? (chapters.length ? `chapters ${chapters.join(", ")}` : "a passage the author chose");
+        const targets: StyleTargets = { source: label, measuredAt: new Date().toISOString(), sourceMetrics: m, ranges: deriveRanges(m) };
+        await store.saveTargets(bookId!, targets);
+        profile.styleTargets = renderTargets(targets);
+        applied = `Measured ${label}:\n${describeMetrics(m)}\n${profile.styleTargets}\nTell the author these numbers in plain words; the style decisions next are fitted to them.`;
         break;
       }
       case "style_confirm": {
