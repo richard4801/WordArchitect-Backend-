@@ -4,7 +4,7 @@ import { textMentionsAnyOf } from "../lib/textMatch.js";
 import { generateEmbedding } from "./embedding.js";
 import { expandSceneBeatConcepts } from "./queryExpansion.js";
 import { getWritingVoiceProfile } from "./writingVoice.js";
-import { getBookStyle, buildBookStyleSection, buildTargetsSection } from "./bookStyle.js";
+import { getBookStyle, buildBookStyleSection, buildTargetsSection, buildAnchorSection } from "./bookStyle.js";
 import type { StyleTargets } from "../lib/styleMetrics.js";
 import type { CodexEntry, ManuscriptChunkMatch } from "../types/domain.js";
 
@@ -181,17 +181,20 @@ export function buildVoiceSection(styleProfile: string | null): string {
 export function chooseStyleSection(
   bookStyle: string | null,
   voiceProfile: string | null,
-  targets: StyleTargets | null = null
+  targets: StyleTargets | null = null,
+  anchor: string | null = null
 ): { section: string; source: "book" | "voice" | "none" } {
   const base = bookStyle ? buildBookStyleSection(bookStyle) : buildVoiceSection(voiceProfile);
   const source = bookStyle ? "book" : base ? "voice" : "none";
   const targetSection = buildTargetsSection(targets);
-  return { section: [base, targetSection].filter(Boolean).join("\n\n"), source };
+  // The voice anchor (voice studio) belongs to the book's own style only.
+  const anchorSection = bookStyle ? buildAnchorSection(anchor) : "";
+  return { section: [base, anchorSection, targetSection].filter(Boolean).join("\n\n"), source };
 }
 
 export async function resolveStyleSection(userId: string, bookId: string): Promise<{ section: string; source: "book" | "voice" | "none" }> {
-  const { guide, targets } = await getBookStyle(bookId);
-  if (guide) return chooseStyleSection(guide, null, targets);
+  const { guide, targets, anchor } = await getBookStyle(bookId);
+  if (guide) return chooseStyleSection(guide, null, targets, anchor ?? null);
   const voice = await getWritingVoiceProfile(userId);
   return chooseStyleSection(null, voice?.style_profile ?? null, targets);
 }

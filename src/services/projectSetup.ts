@@ -52,7 +52,12 @@ export interface ProjectProfile {
   style?: Record<string, string>;
   // The measured targets, rendered, once a style source was measured.
   styleTargets?: string;
+  // "studio": the voice is built in the voice studio (9 Dec), so the quick
+  // style questions are skipped; "questions": the quick questions below.
+  voicePath?: "studio" | "questions";
 }
+
+const QUICK_STYLE = (p: ProjectProfile) => p.voicePath !== "studio";
 
 const EXPLICIT = /explicit|graphic|open[- ]door|high|steamy|spicy|smut|erotic/i;
 
@@ -93,28 +98,36 @@ export const SETUP_STEPS: SetupStep[] = [
     optional: true,
   },
   {
+    id: "voice_path",
+    kind: "fact",
+    ask: "how to settle the book's voice: in the voice studio (recommended for a new book: you propose a voice bible whose every rule cites the style library, Hanami auditions it on a scene they pick, and you refine it together until it's exactly right), or with the quick style questions (one decision at a time, no auditions)",
+    values: '{ "path": "studio" | "questions" }',
+  },
+  {
     id: "style_source",
     kind: "fact",
+    when: QUICK_STYLE,
     ask: "which writing the style should be modelled on: chapters of one of their own books they love (which book and chapters), or a passage they paste (at least 800 words). The backend measures it (sentence lengths, short and long sentences, one-line paragraphs, adverbs, similes) and those numbers become targets Hanami aims at; it's fine to have none",
     values: '{ "sourceBookId": "<book the chapters are in>", "chapterNumbers": [0], "sourceLabel": "<how to name it>" }  or  { "text": "<the pasted passage>", "sourceLabel": "..." }',
     optional: true,
   },
-  { id: "style_narration", kind: "style", ask: "the narration: how close the narrator's voice sits, how much of their inner thought we hear, how plain or lush the language is", values: '{ "decision": "<the agreed decision, as an instruction>" }' },
-  { id: "style_rhythm", kind: "style", ask: "sentence rhythm and paragraphing (long and flowing, short and punchy, or a mix, and when)", values: '{ "decision": "..." }' },
-  { id: "style_dialogue", kind: "style", ask: "dialogue: how much of each scene it carries, how people speak in this world, and how lines are tagged", values: '{ "decision": "..." }' },
-  { id: "style_description", kind: "style", ask: "description and figures of speech: how much setting and body detail, and whether metaphors are welcome", values: '{ "decision": "..." }' },
-  { id: "style_emotion", kind: "style", ask: "emotion: whether feelings are named or shown through the body and action, and how raw the dark moments get", values: '{ "decision": "..." }' },
+  { id: "style_narration", kind: "style", when: QUICK_STYLE, ask: "the narration: how close the narrator's voice sits, how much of their inner thought we hear, how plain or lush the language is", values: '{ "decision": "<the agreed decision, as an instruction>" }' },
+  { id: "style_rhythm", kind: "style", when: QUICK_STYLE, ask: "sentence rhythm and paragraphing (long and flowing, short and punchy, or a mix, and when)", values: '{ "decision": "..." }' },
+  { id: "style_dialogue", kind: "style", when: QUICK_STYLE, ask: "dialogue: how much of each scene it carries, how people speak in this world, and how lines are tagged", values: '{ "decision": "..." }' },
+  { id: "style_description", kind: "style", when: QUICK_STYLE, ask: "description and figures of speech: how much setting and body detail, and whether metaphors are welcome", values: '{ "decision": "..." }' },
+  { id: "style_emotion", kind: "style", when: QUICK_STYLE, ask: "emotion: whether feelings are named or shown through the body and action, and how raw the dark moments get", values: '{ "decision": "..." }' },
   {
     id: "style_sex",
     kind: "style",
     ask: "sex scenes: the words used for bodies and acts, how long scenes run, and what each one must carry (load the smut guide first)",
     values: '{ "decision": "..." }',
-    when: (p) => EXPLICIT.test(p.heat ?? "") || /some/i.test(p.heat ?? ""),
+    when: (p) => QUICK_STYLE(p) && (EXPLICIT.test(p.heat ?? "") || /some/i.test(p.heat ?? "")),
   },
-  { id: "style_hooks", kind: "style", ask: "chapter openings and endings: how a chapter starts and what it ends on", values: '{ "decision": "..." }' },
+  { id: "style_hooks", kind: "style", when: QUICK_STYLE, ask: "chapter openings and endings: how a chapter starts and what it ends on", values: '{ "decision": "..." }' },
   {
     id: "style_confirm",
     kind: "style_confirm",
+    when: QUICK_STYLE,
     ask: "whether the whole style guide, assembled from the decisions so far, reads right; show it to the author once, whole, and save it when they approve or after their changes",
     values: '{ "styleGuide": "<only if the author changed the assembled text: the full final text>" }',
   },
@@ -394,6 +407,13 @@ export async function answerProjectSetup(params: AnswerParams, deps: AnswerDeps 
         applied = limits.length ? `${limits.length} hard limit(s) saved as story rulings (the gatekeeper blocks on them).` : "No hard limits.";
         break;
       }
+      case "voice_path": {
+        const path = str(values.path);
+        if (path !== "studio" && path !== "questions") throw new ProjectSetupError('values.path must be "studio" or "questions".');
+        profile.voicePath = path;
+        applied = path === "studio" ? "The voice will be built in the voice studio." : "The voice will be set with the quick style questions.";
+        break;
+      }
       case "style_source": {
         const chapters = Array.isArray(values.chapterNumbers) ? (values.chapterNumbers as unknown[]).map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
         const text = str(values.text) ?? (chapters.length ? await store.loadSourceText(str(values.sourceBookId) ?? bookId!, chapters) : "");
@@ -443,7 +463,10 @@ export async function answerProjectSetup(params: AnswerParams, deps: AnswerDeps 
   const nextIndex = nextStepIndex(setup.step_index + 1, profile);
   const done = nextIndex >= SETUP_STEPS.length;
   const updated = await store.updateSetup(setup.id, { book_id: bookId, step_index: nextIndex, answers, status: done ? "done" : "active" });
-  const prompt = done
+  const studio = profile.voicePath === "studio";
+  const prompt = done && studio
+    ? `Setup is complete; the book exists (bookId ${bookId}). Now open the voice studio with the author: get_voice_studio { bookId } shows the method. Load the craft guides the book calls for, read the style library (list_style_library, search_style_library, read_style_library), then propose a first voice bible (propose_voice_bible), every rule citing the library. Ask the author for a neutral scene to audition it on. Don't start planning.`
+    : done
     ? `Setup is complete. The book is ready (bookId ${bookId}). Tell the author it's set up and carry on with whatever they want next. Don't start planning on your own; suggest the Planning Engine only if they seem to have nothing to go on.`
     : describeStep(updated, profile);
   return { setup: updated, prompt, applied, done };

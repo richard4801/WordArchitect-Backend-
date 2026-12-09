@@ -1,3 +1,5 @@
+import { listLibrary, searchLibrary, verifyCitation } from "../src/services/styleLibrary.js";
+import { proposeVoiceBible, auditionVoice, recordVoiceReaction, approveVoiceBible, anchorLeaks, type VoiceStore, type VoiceBibleRow, type VoiceAuditionRow } from "../src/services/voiceStudio.js";
 // Offline tests for the recorded Go, the per-chapter workflow and the process
 // module. In-memory stores: no API key, no database. Run: npm run test:workflow
 import assert from "node:assert/strict";
@@ -333,6 +335,7 @@ async function main() {
     r = await say("GoodNovel, 1,000 to 1,500 words", { platform: "GoodNovel", minWords: 1000, maxWords: 1500 });
     assert.ok(rulings.some((x) => x.ruling === "Chapters of about 1000 to 1500 words; splits are welcome." && x.category === "house_rule"));
     r = await say("No limits", { limits: [] }, true);
+    r = await say("The quick questions", { path: "questions" });
     assert.match(r.prompt, /which writing the style should be modelled on/);
     await assert.rejects(say("this bit", { text: "Too short." }), /at least 800/);
     r = await say("Use my chapters 3 to 5 from the last book", { sourceBookId: "old-book", chapterNumbers: [3, 4, 5], sourceLabel: "the author's chapters 3-5" });
@@ -363,6 +366,7 @@ async function main() {
     let r = await say({ title: "T" });
     for (const v of [{ premise: "p" }, { genre: "g" }, { pov: "third" }, { tense: "present" }, { heat: "closed-door" }, { tone: "light" }, { platform: "x" }]) r = await say(v);
     r = await say({}, true);
+    r = await say({ path: "questions" });
     r = await say({}, true);
     const ids: string[] = [];
     while (!/Final style check/.test(r.prompt)) { ids.push(SETUP_STEPS[r.setup.step_index]!.id); r = await say({ decision: "d" }); }
@@ -376,6 +380,7 @@ async function main() {
     let r = await answerProjectSetup({ setupId: setup.id, answer: "T", values: { title: "T" } }, { store });
     for (const v of [{ premise: "p" }, { genre: "g" }, { pov: "first" }, { tense: "past" }, { heat: "none" }, { tone: "t" }, { platform: "x" }]) r = await answerProjectSetup({ setupId: setup.id, answer: "x", values: v }, { store });
     r = await answerProjectSetup({ setupId: setup.id, answer: "none", values: {}, skip: true }, { store });
+    r = await answerProjectSetup({ setupId: setup.id, answer: "questions", values: { path: "questions" } }, { store });
     r = await answerProjectSetup({ setupId: setup.id, answer: "no source", values: {}, skip: true }, { store });
     await assert.rejects(answerProjectSetup({ setupId: setup.id, answer: "ok", values: { decision: "d" } }, { store, craftGate: gate }), /load smut/);
     const again = await startProjectSetup("u3", { store });
@@ -427,6 +432,95 @@ async function main() {
     assert.match(chooseStyleSection("Plain.", null, t).section, /This Book's Style[\s\S]*Measured Style Targets/);
     assert.match(chooseStyleSection(null, "Voice.", t).section, /Writer's Voice[\s\S]*Measured Style Targets/);
     assert.doesNotMatch(chooseStyleSection(null, "Voice.").section, /Measured/);
+  });
+
+  // ---------------- voice studio ----------------
+  function voiceStore() {
+    const bibles = new Map<string, VoiceBibleRow>();
+    const auditions = new Map<string, VoiceAuditionRow>();
+    const books = new Map<string, Record<string, unknown>>();
+    let n = 0;
+    const store: VoiceStore = {
+      async listBibles(b) { return [...bibles.values()].filter((x) => x.book_id === b).sort((a, c) => a.version - c.version); },
+      async getBible(id) { return bibles.get(id) ?? null; },
+      async insertBible(row) { const r = { ...row, id: `vb-${++n}`, created_at: "", status: "draft" as const, approved_words: null }; bibles.set(r.id, r); return r; },
+      async updateBible(id, patch) { bibles.set(id, { ...bibles.get(id)!, ...patch }); },
+      async listAuditions(b) { return [...auditions.values()].filter((x) => x.book_id === b); },
+      async getAudition(id) { return auditions.get(id) ?? null; },
+      async insertAudition(row) { const r = { ...row, id: `au-${++n}`, created_at: "", author_reaction: null }; auditions.set(r.id, r); return r; },
+      async updateAudition(id, patch) { auditions.set(id, { ...auditions.get(id)!, ...patch }); },
+      async updateBook(id, patch) { books.set(id, { ...(books.get(id) ?? {}), ...patch }); },
+    };
+    return { store, bibles, books };
+  }
+  const CITE = { path: "style-library/01_first-person.md", quote: "First person is not one point of view." };
+  const rules = (k: number, src = CITE) => Array.from({ length: k }, (_, i) => ({ rule: `Rule number ${i + 1}: keep sentences plain.`, example: "I counted the stairs because counting was easier than thinking.", sources: [src] }));
+
+  await test("Voice studio: the library lists, searches and checks citations", () => {
+    const lib = listLibrary();
+    assert.ok(lib.some((e) => e.path === CITE.path && e.kind === "guide"));
+    assert.ok(lib.some((e) => e.kind === "sample"));
+    assert.ok(lib.some((e) => e.kind === "research"));
+    assert.equal(verifyCitation(CITE), null);
+    assert.match(String(verifyCitation({ path: CITE.path, quote: "First person is always one point of view." })), /Not found/);
+    assert.match(String(verifyCitation({ path: "../../package.json", quote: "the name of the package" })), /./);
+    assert.ok(searchLibrary("experiencing self").length > 0);
+  });
+
+  await test("Voice studio: a bible needs real citations; later versions must say what changed", async () => {
+    const { store } = voiceStore();
+    await assert.rejects(proposeVoiceBible({ bookId: "b1", rules: rules(3) }, store), /4 to 15 rules/);
+    await assert.rejects(proposeVoiceBible({ bookId: "b1", rules: rules(5, { path: CITE.path, quote: "This sentence is not in the guide anywhere." }) }, store), /Not found/);
+    await assert.rejects(proposeVoiceBible({ bookId: "b1", rules: [...rules(4), { rule: "No source", example: "x y z", sources: [] }] as never }, store), /at least one citation/);
+    const v1 = await proposeVoiceBible({ bookId: "b1", narrator: "Isla", rules: rules(5) }, store);
+    assert.equal(v1.bible.version, 1);
+    assert.match(v1.rendered, /Narrator: Isla[\s\S]*1\. Rule number 1[\s\S]*Like this:/);
+    assert.doesNotMatch(v1.rendered, /01_first-person/, "sources never reach Hanami");
+    await assert.rejects(proposeVoiceBible({ bookId: "b1", narrator: "Isla", rules: rules(5) }, store), /changeNotes/);
+    const v2 = await proposeVoiceBible({ bookId: "b1", narrator: "Isla", rules: rules(6), changeNotes: "Shorter, per the author." }, store);
+    assert.equal(v2.bible.version, 2);
+  });
+
+  await test("Voice studio: audition, reaction, approval sets style, anchor and targets", async () => {
+    const { store, bibles, books } = voiceStore();
+    const v1 = (await proposeVoiceBible({ bookId: "b2", narrator: "Isla", rules: rules(5) }, store)).bible;
+    let sent = "";
+    const gen = async (sys: string, user: string) => { sent = sys + user; return SOURCE; };
+    const deps = { store, generate: gen, narration: async () => ({ pov: "first" as const, tense: "past" as const }), targets: async () => null };
+    await assert.rejects(auditionVoice({ bibleId: v1.id, scene: "She waits at a bus stop in the rain at night.", authorWords: "" }, deps), /authorWords/);
+    await assert.rejects(approveVoiceBible({ bibleId: v1.id, authorWords: "yes" }, store), /Audition this version/);
+    const { audition } = await auditionVoice({ bibleId: v1.id, scene: "She waits at a bus stop in the rain at night.", authorWords: "go" }, deps);
+    assert.match(sent, /This Book's Voice[\s\S]*Rule number 1/);
+    assert.match(sent, /first person/i);
+    await recordVoiceReaction({ auditionId: audition.id, reaction: "Too cold, warm her up." }, store);
+    await assert.rejects(approveVoiceBible({ bibleId: v1.id, authorWords: "yes", anchorText: "I invented this anchor myself and it is not from any audition at all ".repeat(8) }, store), /copied from one of this version's auditions/);
+    const anchor = SOURCE.split(/\s+/).slice(0, 120).join(" ");
+    const r = await approveVoiceBible({ bibleId: v1.id, authorWords: "That's her.", anchorText: anchor }, store);
+    assert.equal(bibles.get(v1.id)!.status, "approved");
+    assert.match(String(books.get("b2")!.style_guide), /Rule number 1/);
+    assert.equal(books.get("b2")!.voice_anchor, anchor);
+    assert.ok((books.get("b2")!.style_targets as StyleTargets).ranges.sentMedian);
+    assert.ok(r.notes.some((x) => /anchor set/.test(x)));
+    // The anchor reaches Hanami with the book's style, never with the Voice.
+    assert.match(chooseStyleSection("Guide.", null, null, anchor).section, /Never Its Content[\s\S]*EXAMPLE START/);
+    assert.doesNotMatch(chooseStyleSection(null, "Voice.", null, anchor).section, /EXAMPLE START/);
+    // A copied line from the anchor is caught.
+    assert.equal(anchorLeaks(`New words here. ${anchor.split(" ").slice(10, 22).join(" ")} and more.`, anchor).length, 1);
+    assert.equal(anchorLeaks("Entirely different words that share nothing with it at all today.", anchor).length, 0);
+  });
+
+  await test("Setup: the voice studio path skips the quick style questions", async () => {
+    const { store } = setupStore();
+    const { setup } = await startProjectSetup("u9", { store });
+    const say = (values: Record<string, unknown>, skip?: boolean) => answerProjectSetup({ setupId: setup.id, answer: "x", values, skip }, { store, craftGate: async () => null });
+    let r = await say({ title: "T" });
+    for (const v of [{ premise: "p" }, { genre: "g" }, { pov: "first" }, { tense: "past" }, { heat: "explicit" }, { tone: "dark" }, { platform: "x" }]) r = await say(v);
+    r = await say({}, true);
+    assert.match(r.prompt, /voice studio/);
+    await assert.rejects(say({ path: "maybe" }), /studio/);
+    r = await say({ path: "studio" });
+    assert.equal(r.done, true);
+    assert.match(r.prompt, /propose_voice_bible/);
   });
 
   console.log(`\n${passed} passed`);

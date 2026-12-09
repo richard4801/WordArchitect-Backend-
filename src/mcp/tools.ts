@@ -3,6 +3,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { getSupabaseClient } from "../lib/supabaseClient.js";
 import { generateHanamiProse } from "../services/llm.js";
 import { buildSystemPrompt } from "../routes/generateProse.js";
+import { listLibrary, readLibraryPage, searchLibrary } from "../services/styleLibrary.js";
+import { getVoiceStudio, proposeVoiceBible, auditionVoice, recordVoiceReaction, approveVoiceBible, renderVoiceBible, anchorLeaks } from "../services/voiceStudio.js";
 import { assembleContextPayload, buildVoiceSection, resolveStyleSection } from "../services/rag.js";
 import { saveManuscriptScene } from "../services/manuscriptSceneSave.js";
 import { editManuscriptChapterContent, ManuscriptChapterNotFoundError } from "../routes/manuscriptChapters.js";
@@ -1001,6 +1003,188 @@ export function registerWordArchitectTools(server: McpServer): void {
     }
   );
 
+  // ---------------- voice studio (9 Dec) ----------------
+  server.registerTool(
+    "list_style_library",
+    {
+      title: "List the Style Library",
+      description:
+        "Lists the reference library the voice studio works from: the Writing Style Library's guides (first person, human writing and prompting, the genre voice brief), its measured samples, and the craft research briefs. Each entry has its path, kind, title and word count. A voice recommendation must cite this library, not general knowledge. Samples are reference for you only: never send them to Hanami. Free.",
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const rows = listLibrary().map((e) => `${e.path} | ${e.kind} | ${e.title} | ${e.words} words${e.pov ? ` | ${e.pov}` : ""}${e.tense ? ` ${e.tense}` : ""}${e.style ? ` | ${e.style}` : ""}`);
+        return textResult(`${rows.length} files:\n${rows.join("\n")}`);
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
+    "read_style_library",
+    {
+      title: "Read a Style Library File",
+      description: "Reads one library file by its path from list_style_library, a page at a time (paragraphs fromParagraph onward, up to maxWords, default 3000). Free.",
+      inputSchema: {
+        path: z.string().describe("Path exactly as list_style_library gives it"),
+        fromParagraph: z.number().int().optional().describe("1-based paragraph to start at (default 1)"),
+        maxWords: z.number().int().optional(),
+      },
+    },
+    async ({ path, fromParagraph, maxWords }) => {
+      try {
+        const page = readLibraryPage(path, { fromParagraph, maxWords });
+        const more = page.toParagraph < page.totalParagraphs ? `\n\n[paragraphs ${page.fromParagraph}-${page.toParagraph} of ${page.totalParagraphs}; continue with fromParagraph ${page.toParagraph + 1}]` : `\n\n[end; ${page.totalParagraphs} paragraphs]`;
+        return textResult(page.text + more);
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
+    "search_style_library",
+    {
+      title: "Search the Style Library",
+      description: "Finds library paragraphs containing every word of the query (e.g. 'first person interiority', 'sentence length'). Returns path, paragraph number and an excerpt; read_style_library for the full paragraph and exact quotes. Free.",
+      inputSchema: { query: z.string(), limit: z.number().int().optional() },
+    },
+    async ({ query, limit }) => {
+      try {
+        const hits = searchLibrary(query, limit ?? 20);
+        if (!hits.length) return textResult("No paragraph contains all of those words. Try fewer or different words.");
+        return textResult(hits.map((h) => `${h.path} ¶${h.paragraph}: ${h.excerpt}`).join("\n\n"));
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
+    "get_voice_studio",
+    {
+      title: "Get a Book's Voice Studio",
+      description:
+        "Every voice bible version for a book (per narrator), with its rules, sources, change notes, status, and every audition with the author's reaction. Also returns the studio method. Call it first when working on a book's voice, and to resume. Free.",
+      inputSchema: { bookId: z.string() },
+    },
+    async ({ bookId }) => {
+      try {
+        const s = await getVoiceStudio(bookId);
+        if (!s.bibles.length) return textResult(`No voice bible yet for this book.\n\n${s.method}`);
+        const out = s.bibles.map((b) =>
+          [
+            `=== ${b.narrator || "Narrator"} v${b.version} (${b.status}) id ${b.id}`,
+            b.change_notes ? `Changes: ${b.change_notes}` : "",
+            b.approved_words ? `Approved: "${b.approved_words}"` : "",
+            renderVoiceBible(b),
+            "Sources: " + b.rules.map((r) => `${r.n}: ${r.sources.map((x) => `${x.path} "${x.quote}"`).join("; ")}`).join(" | "),
+            ...b.auditions.map((a) => `--- audition ${a.id}\nScene: ${a.scene}\n${a.text}\nReaction: ${a.author_reaction ?? "(none recorded)"}`),
+          ]
+            .filter(Boolean)
+            .join("\n")
+        );
+        return textResult(`${out.join("\n\n")}\n\n${s.method}`);
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
+    "propose_voice_bible",
+    {
+      title: "Propose a Voice Bible Version",
+      description:
+        "Saves a new version of a book's narrator voice as numbered rules (4 to 15, about a dozen). Each rule is a concrete instruction Hanami can follow (not adjectives like 'lyrical'), with an ORIGINAL example sentence in the voice, and at least one citation { path, quote } copied exactly from the style library (list/search/read_style_library). The backend checks every quote is in the file and refuses the version, listing what failed, if any isn't. From version 2, changeNotes must say what changed and why (the author's reaction, the evidence). Never 'write like <author>'. Saves a draft; nothing changes for the book until approve_voice_bible. Free.",
+      inputSchema: {
+        bookId: z.string(),
+        narrator: z.string().optional().describe("The POV character this voice belongs to (one voice per narrator)"),
+        summary: z.string().optional().describe("One or two sentences: who this narrator is on the page"),
+        changeNotes: z.string().optional(),
+        rules: z.array(
+          z.object({
+            rule: z.string(),
+            example: z.string(),
+            sources: z.array(z.object({ path: z.string(), quote: z.string() })),
+          })
+        ),
+      },
+    },
+    async (p) => {
+      try {
+        const { bible, rendered } = await proposeVoiceBible(p);
+        return textResult(`Saved ${bible.narrator || "narrator"} voice v${bible.version} (id ${bible.id}); every citation checked.\n\n${rendered}\n\nShow the author these rules and where each came from. Then ask for a neutral scene to audition it on, and their go (audition_voice).`);
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
+    "audition_voice",
+    {
+      title: "Audition a Voice Bible with Hanami",
+      description:
+        "Hanami writes about 300-400 words of a scene the author picked, in the given voice bible version (with the book's narration setting). The passage is measured and stored. One Hanami call; never run two at once. Only after the author has seen the scene and said go: authorWords is their go, quoted. Show the passage exactly as written, then record_voice_reaction.",
+      inputSchema: {
+        bibleId: z.string(),
+        scene: z.string().describe("A neutral scene the author chose (a sentence or two), not a plot moment of the book"),
+        authorWords: z.string(),
+      },
+    },
+    async ({ bibleId, scene, authorWords }) => {
+      try {
+        const { audition, note } = await auditionVoice({ bibleId, scene, authorWords });
+        return textResult(`Audition ${audition.id}:\n\n${audition.text}\n\n${note}`);
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
+    "record_voice_reaction",
+    {
+      title: "Record the Author's Reaction to an Audition",
+      description: "Stores the author's reaction to an audition, in their words, quoted. The next voice bible version's changeNotes should answer it. Free.",
+      inputSchema: { auditionId: z.string(), reaction: z.string() },
+    },
+    async ({ auditionId, reaction }) => {
+      try {
+        await recordVoiceReaction({ auditionId, reaction });
+        return textResult("Recorded. Revise with propose_voice_bible (changeNotes: what changed, from which reaction and which evidence), or approve_voice_bible if the author says it's right.");
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
+    "approve_voice_bible",
+    {
+      title: "Approve a Voice Bible",
+      description:
+        "Makes an auditioned voice bible version the book's style: Hanami and the reviewers use it from then on (it replaces any earlier style for that narrator). anchorText: a passage of 80-350 words the author liked, copied from one of this version's auditions, sent with every Hanami call as an example of rhythm and attitude (never content). With 800+ words of auditions the measured targets are set from them (setTargets false to keep the current ones). Only on the author's approval: authorWords, quoted.",
+      inputSchema: {
+        bibleId: z.string(),
+        authorWords: z.string(),
+        anchorText: z.string().optional(),
+        setTargets: z.boolean().optional(),
+      },
+    },
+    async ({ bibleId, authorWords, anchorText, setTargets }) => {
+      try {
+        const r = await approveVoiceBible({ bibleId, authorWords, anchorText, setTargets });
+        return textResult(`Approved ${r.bible.narrator || "narrator"} voice v${r.bible.version}.\n\n${r.notes.join("\n\n")}`);
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
   server.registerTool(
     "list_craft_skills",
     {
@@ -1226,8 +1410,16 @@ export function registerWordArchitectTools(server: McpServer): void {
         // through request_reviews, which save_manuscript_scene requires.
         const slopNoteFor = (text: string) => formatSlopScanNote(scanForSlop(text));
         // Free style-drift check against the book's measured targets, if set.
-        const styleTargets = await getBookStyleTargets(bookId).catch(() => null);
-        const driftNoteFor = (text: string) => (styleTargets ? formatDriftNote(checkStyleDrift(text, styleTargets), styleTargets) : "");
+        const bookStyleNow = await getBookStyle(bookId).catch(() => null);
+        const styleTargets = bookStyleNow?.targets ?? null;
+        const voiceAnchor = bookStyleNow?.guide ? bookStyleNow.anchor ?? null : null;
+        // The voice anchor is an example of rhythm, not text to reuse: name
+        // any run of 8+ words Hanami copied from it.
+        const anchorNoteFor = (text: string) => {
+          const leaks = voiceAnchor ? anchorLeaks(text, voiceAnchor) : [];
+          return leaks.length ? `[Voice anchor: Hanami copied ${leaks.length} line(s) from the anchor passage; rewrite them: ${leaks.map((l) => `"${l}"`).join("; ")}]` : "";
+        };
+        const driftNoteFor = (text: string) => [styleTargets ? formatDriftNote(checkStyleDrift(text, styleTargets), styleTargets) : "", anchorNoteFor(text)].filter(Boolean).join("\n\n");
         const withNarrationNote = (text: string) => {
           const notes = [narrationNote, slopNoteFor(text), driftNoteFor(text), goNote].filter(Boolean);
           return notes.length ? `${text}\n\n${notes.join("\n\n")}` : text;

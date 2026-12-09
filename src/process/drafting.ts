@@ -11,7 +11,7 @@
 // here: they are data in book_rulings, shown to every reviewer.
 // Bump PROCESS_VERSION whenever any of this changes.
 
-export const PROCESS_VERSION = "2026-12-09.1";
+export const PROCESS_VERSION = "2026-12-09.2";
 
 export interface ProcessStep {
   n: number;
@@ -151,6 +151,7 @@ export const NEW_PROJECT_RULES: string[] = [
   "Record each answer with answer_project_setup (their words quoted, plus the values the question names). The book is created at the title; POV and tense switch on the narration check; hard limits become story rulings; chapter length becomes a ruling.",
   "Once the author has said what the story is about, load the craft guides the premise calls for and agree the project's writing style with them one decision at a time, each with a one-line example. The approved style is saved to the book and replaces the personal Writing Voice for that book, for Hanami and the reviewers.",
   "Setup also asks which writing the style should be modelled on (chapters the author loves, or a pasted passage of 800+ words). The backend measures it and saves ranges (sentence lengths, short and long sentences, one-line paragraphs, adverbs, similes) that Hanami receives as numbers. Explain the numbers to the author in plain words. For an existing book, measure_style_source then set_style_targets does the same.",
+  "Setup asks how to settle the voice: the voice studio (recommended for a new book) or the quick style questions. In the studio you work from the style library, not from general knowledge: list_style_library, search_style_library, read_style_library. propose_voice_bible saves a version of about a dozen numbered rules, each a concrete instruction with an original example and a citation quoted exactly from the library (the backend checks every quote). The author picks a neutral scene and says go; audition_voice has Hanami write it in that voice; show it exactly as written; record_voice_reaction stores their words. Revise (changeNotes say what changed and why) and audition again until the author says it is right, then approve_voice_bible with their words and a passage they liked as the anchor. get_voice_studio shows every version and resumes. Never tell Hanami to write like a named author, and never send library samples to Hanami.",
   "Setup ends with the book ready. Don't start planning on your own; follow the conversation, and suggest the Planning Engine only when the author seems to have nothing to go on.",
 ];
 

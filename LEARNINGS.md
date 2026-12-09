@@ -423,3 +423,20 @@ by the author or by Hanami.
 measured on every draft (the free style check), not restated as an adjective.
 When porting a measuring script, test the port against the original's own
 output on the same text before trusting it.
+
+## 2026-12-09 — "Use real data, not your training" needs a check, not a request
+
+For the voice studio the author asked that Claude's voice advice come from the
+style library and research, not its stock training. Asking for that in a tool
+description would be followed loosely (see 2026-10-20). Built instead so every
+rule must carry a citation and the backend checks each quoted sentence is
+really in the named library file, refusing the whole version otherwise. This
+proves the evidence exists and was read, not that it was understood; the
+author still judges the auditions. Also: an example passage sent to Hanami must
+come from Hanami's own approved auditions, never from the library, so
+copyrighted samples can't leak into a book through imitation.
+
+**Rule:** when the author wants advice grounded in sources, require quoted
+citations and verify them server-side; and never let reference samples reach
+the generation model.
+

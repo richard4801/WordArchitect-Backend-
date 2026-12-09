@@ -1160,6 +1160,52 @@ five real texts too). Migration `039_style_targets.sql` (`books.style_targets`).
   sentences 25 words or more, and the share of very short ones rising from
   27% to 35% in the recent Hanami-drafted chapters. See LEARNINGS 2026-12-09.
 
+## Voice Studio — Building a New Book's Narrator Voice From Evidence
+
+Author's decision, 9 Dec: "if I want to start a new book, I work with Claude to
+figure out a voice that would fit the writing. And we fine tune till we get
+exactly what I want ... not ... feedback based on its stock training, but real
+data". `src/services/styleLibrary.ts`, `src/services/voiceStudio.ts`, migration
+`040_voice_studio.sql` (`voice_bibles`, `voice_auditions`, `books.voice_anchor`).
+
+- **The library is in the repo**: `docs/style-library/` (the author's Writing
+  Style Library: the first-person guide, the human-writing and prompting guide,
+  measured samples, and the genre voice brief `04_voice-dark-paranormal-serial.md`)
+  plus `docs/skill-research/`. MCP `list_style_library`, `read_style_library`
+  (paged), `search_style_library` (paragraphs holding every query word). Some
+  samples are excerpts of works still in copyright outside the US; they are
+  reference for Claude only and never reach Hanami.
+- **A voice is a versioned bible** (`propose_voice_bible`): 4 to 15 numbered
+  rules (about a dozen), each a concrete instruction under 45 words with an
+  original example sentence and at least one citation `{ path, quote }`.
+  `verifyCitation` checks every quote is really in that library file (the
+  reviewers' typography-insensitive quote check; path traversal refused); one
+  bad quote refuses the version and lists what failed. From version 2,
+  `changeNotes` (what changed, from which reaction and evidence) is required.
+  One voice per `narrator`.
+- **Auditions** (`audition_voice`): one Hanami call with the bible rendered as
+  the book's voice (rules and examples only, never the sources or an author's
+  name), the book's narration setting, and the author's neutral scene; about
+  300-400 words; measured; stored with the author's go. `record_voice_reaction`
+  stores their words.
+- **Approval** (`approve_voice_bible`, the author's words quoted; needs at
+  least one audition of that version): `books.style_guide` becomes every
+  approved narrator's bible; `anchorText` (80-350 words, must be copied from one
+  of that version's auditions) becomes `books.voice_anchor`; with 800+ words of
+  auditions their measurements become `style_targets`. Older versions for that
+  narrator become `superseded`. A deliberate change of voice later is a new
+  version approved the same way.
+- **The anchor** is sent with every Hanami call for the book (`buildAnchorSection`
+  via `chooseStyleSection`, only alongside the book's own style), framed as
+  "rhythm and attitude, never content". `generate_prose_direct` names any run
+  of 8+ words Hanami copied from it (`anchorLeaks`).
+- **Setup**: a `voice_path` step after hard limits asks studio or quick
+  questions; `studio` skips the quick style steps and ends setup pointing at
+  `get_voice_studio`, which returns every version, audition and reaction plus
+  the method.
+- `BOOK_STYLE_TOKEN_BUDGET` raised from 600 to 900 so a dozen rules with
+  examples fit.
+
 ## Collaboration Learnings
 
 A growing, per-writer (`user_id`, not `book_id`) record of what's actually

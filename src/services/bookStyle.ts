@@ -9,14 +9,28 @@ import { renderTargets, type StyleTargets } from "../lib/styleMetrics.js";
 // Voice (which stays the default for books without a style). The measured
 // targets (9 Dec) apply whichever of the two is in use.
 
-export const BOOK_STYLE_TOKEN_BUDGET = 600;
+// 900: a voice bible of about a dozen rules, each with an example, fits.
+export const BOOK_STYLE_TOKEN_BUDGET = 900;
 
 export interface BookStyle {
   guide: string | null;
   targets: StyleTargets | null;
+  // A short approved passage in the voice (voice studio, migration 040).
+  anchor?: string | null;
 }
 
 export async function getBookStyle(bookId: string): Promise<BookStyle> {
+  const withAnchor = await getSupabaseClient().from("books").select("style_guide, style_targets, voice_anchor").eq("id", bookId).maybeSingle();
+  if (!withAnchor.error) {
+    const d = withAnchor.data;
+    const t = (d?.style_targets as StyleTargets | null | undefined) ?? null;
+    return {
+      guide: (d?.style_guide as string | null | undefined)?.trim() || null,
+      targets: t && t.ranges ? t : null,
+      anchor: (d?.voice_anchor as string | null | undefined)?.trim() || null,
+    };
+  }
+  // voice_anchor missing (migration 040 not run yet): read without it.
   const { data, error } = await getSupabaseClient().from("books").select("style_guide, style_targets").eq("id", bookId).maybeSingle();
   if (error) {
     // A column missing (migration 038 or 039 not run yet): fall back to the
@@ -54,6 +68,16 @@ export async function saveBookStyleTargets(bookId: string, targets: StyleTargets
 export function buildBookStyleSection(styleGuide: string | null): string {
   if (!styleGuide) return "";
   return truncateToTokenBudget(`## This Book's Style — Write In This Style\n\n${styleGuide}`, BOOK_STYLE_TOKEN_BUDGET);
+}
+
+export const VOICE_ANCHOR_TOKEN_BUDGET = 500;
+
+export function buildAnchorSection(anchor: string | null | undefined): string {
+  if (!anchor) return "";
+  return truncateToTokenBudget(
+    `## The Voice, Heard — Match Its Rhythm and Attitude, Never Its Content\n\nA passage the author approved in this book's voice. Copy how it moves (sentence rhythm, what the narrator notices, how they judge it); never reuse its events, names, objects or lines.\n\n[EXAMPLE START]\n${anchor}\n[EXAMPLE END]`,
+    VOICE_ANCHOR_TOKEN_BUDGET
+  );
 }
 
 export function buildTargetsSection(targets: StyleTargets | null): string {
