@@ -1215,7 +1215,8 @@ data". `src/services/styleLibrary.ts`, `src/services/voiceStudio.ts`, migration
   aliases). The anchor, targets, auditions and Codex descriptions are left
   alone; the report warns when the anchor or other profile fields still
   hold an old name. `GET /api/v1/voice-studio?bookId=`; `DELETE
-  /api/v1/voice-studio/bibles/:id` deletes drafts only.
+  /api/v1/voice-studio/bibles/:id` deletes drafts only, and refuses a draft
+  that has auditions (they would cascade away).
 
 ## Collaboration Learnings
 

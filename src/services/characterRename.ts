@@ -151,6 +151,11 @@ export async function deleteDraftVoiceBible(bibleId: string): Promise<{ narrator
   if (error) throw new Error(`Failed to read the voice bible: ${error.message}`);
   if (!data) throw new RenameError(`No voice bible with id ${bibleId}.`);
   if (data.status !== "draft") throw new RenameError(`${data.narrator} v${data.version} is ${data.status}; only drafts can be deleted.`);
+  // An audition is the author's own listening record (and its text could be
+  // the anchor they'd pick); deleting the draft would cascade it away.
+  const { count, error: ae } = await sb.from("voice_auditions").select("id", { count: "exact", head: true }).eq("voice_bible_id", bibleId);
+  if (ae) throw new Error(`Failed to check auditions: ${ae.message}`);
+  if ((count ?? 0) > 0) throw new RenameError(`${data.narrator} v${data.version} has ${count} audition(s); a draft with auditions is kept, so they aren't lost.`);
   const { error: de } = await sb.from("voice_bibles").delete().eq("id", bibleId);
   if (de) throw new Error(`Failed to delete: ${de.message}`);
   return { narrator: data.narrator as string, version: data.version as number };

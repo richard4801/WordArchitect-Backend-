@@ -453,3 +453,15 @@ tense in werewolf or dark romance.
 **Rule:** before commissioning research on what readers say, assume those
 community sites are unreachable here; ask the author to paste threads or
 comments if that evidence matters, and keep the brief's own gaps list honest.
+
+## 2026-12-09 — "Unused draft" can still hold the author's listening record
+
+A fix request called two voice-bible drafts "unused" and asked for them to be
+deleted. Each was a renamed copy of an approved voice and each had one
+audition, which `ON DELETE CASCADE` removed with it. The author's reaction
+was "please don't delete the old voice we already nailed". Nothing approved
+was touched, and the full text was recoverable only because the studio dump
+read before the fix had been saved to a file.
+
+**Rule:** before deleting a row, list what cascades with it and say so. The
+draft delete now refuses a draft that has auditions.
