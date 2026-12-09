@@ -1,3 +1,4 @@
+import { applyRenames, findNames, renameBible, validateRenames } from "../src/services/characterRename.js";
 import { listLibrary, searchLibrary, verifyCitation } from "../src/services/styleLibrary.js";
 import { proposeVoiceBible, auditionVoice, recordVoiceReaction, approveVoiceBible, anchorLeaks, type VoiceStore, type VoiceBibleRow, type VoiceAuditionRow } from "../src/services/voiceStudio.js";
 // Offline tests for the recorded Go, the per-chapter workflow and the process
@@ -521,6 +522,17 @@ async function main() {
     r = await say({ path: "studio" });
     assert.equal(r.done, true);
     assert.match(r.prompt, /propose_voice_bible/);
+  });
+
+  await test("Cast rename: whole words, possessives, no chaining, citations untouched", () => {
+    const rn = validateRenames([{ from: "Lyra", to: "Tess" }, { from: "Kael", to: "Corin" }, { from: "Tess", to: "Ada" }]);
+    assert.equal(applyRenames("Lyra's knife; Lyrical Kael. Tess.", rn), "Tess's knife; Lyrical Corin. Ada.");
+    const b = renameBible({ narrator: "Lyra", summary: "Lyra tells it.", rules: [{ n: 1, rule: "Lyra mocks Kael.", example: "Kael, again.", sources: [{ path: "p", quote: "Lyra in a quote" }] }] }, rn);
+    assert.equal(b.narrator, "Tess");
+    assert.equal(b.rules[0]!.rule, "Tess mocks Corin.");
+    assert.equal(b.rules[0]!.sources[0]!.quote, "Lyra in a quote");
+    assert.throws(() => validateRenames([{ from: "A", to: "A" }]), /itself/);
+    assert.deepEqual(findNames("no names here, Lyrical", ["Lyra"]), []);
   });
 
   console.log(`\n${passed} passed`);
