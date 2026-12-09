@@ -465,3 +465,27 @@ read before the fix had been saved to a file.
 
 **Rule:** before deleting a row, list what cascades with it and say so. The
 draft delete now refuses a draft that has auditions.
+
+## 2026-12-09 — Example sentences and an anchor passage sent to Hanami get copied as story
+
+The new book's first chapter (Tess, ch 1) needed reruns for invented content on
+8 of 18 Hanami calls; the previous book's last session (ch 601-609) needed them
+on 17 of 108. The logged calls (`GET /chapter-workflow`) show what changed:
+- The backend now prepends the voice bible to every call for that book: 1,979
+  words with 30 "Like this:" example sentences, cut to the first ~650 words by
+  BOOK_STYLE_TOKEN_BUDGET (so the second narrator's voice never arrives), plus a
+  268-word anchor passage from an audition about a mare and a dead stable boy.
+  The old book had no style guide, anchor or targets at all. One rerun records
+  Hanami copying a bible example ("my elbow came up ... under the jaw") word
+  for word into the scene. Hanami treats concrete example sentences as events.
+- The drafting session also changed shape: old beats carried the whole
+  "what happens, in order" (median 141 words) in the scene beat, the last thing
+  Hanami reads; new beats are an 18-word "Continue the story ... STOP" with the
+  events moved up into the context. The old context also had a full "facts that
+  must be right" block per character; the new one says only who exists, and
+  with no back-story Hanami fills the gap (parents, illness, a Christmas).
+
+**Rule:** anything sent to Hanami as an example will be used as content. Send
+rules, not example sentences, and an anchor only if its content can't leak into
+the scene. When a drafting session starts going worse, compare the logged calls
+before guessing.
