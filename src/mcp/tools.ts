@@ -835,6 +835,15 @@ export function registerWordArchitectTools(server: McpServer): void {
     },
     async ({ userId }) => {
       try {
+        // A book filed under an id with no website account never shows in the
+        // author's Projects list (10 Dec: a new book was created under an old
+        // unclaimed id and was invisible on the website).
+        const { data: account, error: accountError } = await getSupabaseClient().from("users").select("id").eq("id", userId).maybeSingle();
+        if (accountError) return errorResult(`Could not check the account: ${accountError.message}`);
+        if (!account)
+          return errorResult(
+            `No website account has the user id ${userId}, so a book created under it would not appear on the author's website. Use the author's account id: the user_id that owns their existing books on the website (ask the author if unsure). Do not use an id from old manuscript or Codex rows.`
+          );
         const { prompt } = await startProjectSetup(userId);
         return textResult(prompt);
       } catch (err) {

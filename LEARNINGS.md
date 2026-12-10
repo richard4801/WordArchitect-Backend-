@@ -530,3 +530,16 @@ edits and silently overwrite them.
 **Rule:** a capability is only real if the process tells sessions it exists
 and reading back after the write shows the write. Reads should come from the
 source of truth (the editor's paragraphs), not a derived index.
+
+## 2026-12-10 — A new book created over MCP was invisible on the website: wrong userId
+
+The author's new book (5a043713, "Keep My Fake Sister, I Outrank You Now")
+was created by `start_project_setup` under `a1b2c3d4-1111-...`, an old id
+with no `users` row (it appears on older seeded manuscript/Codex rows), while
+the website account is `7c1c94d5-...`. The website lists books by the logged-in
+account's id, so the book never showed. Side effect: every session on that
+book enforced the 7 banned terms under the old id, not the account's 21.
+MCP has no per-user auth, so whatever `userId` Claude passes is trusted.
+Fix: data moved by SQL handed to the author; `start_project_setup` now
+refuses a userId with no `users` row. Lesson: any MCP tool that CREATES
+something owned by a user should check the id is a real account.
