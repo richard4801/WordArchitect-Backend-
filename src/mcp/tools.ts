@@ -910,6 +910,38 @@ export function registerWordArchitectTools(server: McpServer): void {
   );
 
   server.registerTool(
+    "rename_book",
+    {
+      title: "Rename Book",
+      description:
+        "Changes a book's title. Only when the author asked for the new title in this conversation; authorWords is their instruction, quoted. Changes the title only: chapters, Codex, voice and every id stay as they are.",
+      inputSchema: {
+        bookId: z.string(),
+        title: z.string().describe("The new title, exactly as the author gave it"),
+        authorWords: z.string().describe("The author's instruction for this rename, quoted exactly"),
+      },
+    },
+    async ({ bookId, title, authorWords }) => {
+      try {
+        if (!authorWords.trim()) return errorResult("authorWords is required: the author's instruction, quoted.");
+        const newTitle = title.trim();
+        if (!newTitle) return errorResult("The new title is empty.");
+        const supabase = getSupabaseClient();
+        const { data: book, error: readError } = await supabase.from("books").select("title").eq("id", bookId).maybeSingle();
+        if (readError) return errorResult(`Failed to read the book: ${readError.message}`);
+        if (!book) return errorResult(`No book found with id ${bookId}.`);
+        const oldTitle = (book as { title: string | null }).title ?? "(untitled)";
+        if (oldTitle === newTitle) return textResult(`The book is already titled "${newTitle}". Nothing changed.`);
+        const { error } = await supabase.from("books").update({ title: newTitle, updated_at: new Date().toISOString() }).eq("id", bookId);
+        if (error) return errorResult(`Failed to rename the book: ${error.message}`);
+        return textResult(`Renamed the book from "${oldTitle}" to "${newTitle}" ("${authorWords.trim()}"). Only the title changed.`);
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  server.registerTool(
     "update_project_style",
     {
       title: "Update Project Style",

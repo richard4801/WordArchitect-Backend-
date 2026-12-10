@@ -1134,6 +1134,10 @@ nothing"). `src/services/projectSetup.ts`, migration `038_project_setup.sql`
   `update_project_style { bookId, styleGuide, authorWords }`. REST: `PATCH
   /api/v1/books/:id` accepts `styleGuide`; `GET /api/v1/books/:id` returns
   `style_guide` and `project_profile`.
+- **Renaming a book** (10 Dec): MCP `rename_book { bookId, title,
+  authorWords }` changes `books.title` only (chapters, Codex, voice and ids
+  untouched), on the author's quoted words. REST already had it: `PATCH
+  /api/v1/books/:id` with `title`.
 
 ## Measured Style Targets (from the author's Writing Style Library)
 
