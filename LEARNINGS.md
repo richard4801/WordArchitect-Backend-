@@ -514,3 +514,19 @@ openings breaking is not new. Hanami is weakest at the first call of a chapter.
 **Rule:** test a prompt change with a handful of sequential calls through
 `/generate-prose/direct` before claiming a cause; check a comparison claim
 against the logs before saying it to the author.
+
+## 2026-12-10 — A tool can exist and still be unusable: "Claude can't edit a saved chapter"
+
+The author reported Claude couldn't edit saved chapters, though
+`edit_manuscript_chapter` had existed for weeks. Three things together made
+it unusable in practice: the drafting process every session receives never
+mentioned it (and its saving rules said to check the slot is empty, with the
+only save tool appending); the edit left `manuscript_chunks` stale; and
+`get_manuscript_chapter` read those chunks, so after an edit the chapter read
+back unchanged and the edit looked like it had failed. The same stale read
+also meant an edit could be built on text older than the author's own app
+edits and silently overwrite them.
+
+**Rule:** a capability is only real if the process tells sessions it exists
+and reading back after the write shows the write. Reads should come from the
+source of truth (the editor's paragraphs), not a derived index.

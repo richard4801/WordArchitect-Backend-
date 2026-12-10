@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { cleanTextForSave, cleanParagraphsForSave } from "../services/bannedTermsOnSave.js";
 import { getSupabaseClient } from "../lib/supabaseClient.js";
 import { ingestManuscriptText } from "../services/manuscriptIngest.js";
-import { splitIntoChapterParagraphs } from "../lib/chapterParagraphs.js";
+import { splitIntoChapterParagraphs, carryOverParagraphs } from "../lib/chapterParagraphs.js";
 import { VALID_BEAT_STATUSES } from "../types/domain.js";
 import type { BeatStatus } from "../types/domain.js";
 
@@ -387,11 +387,11 @@ export async function editManuscriptChapterContent(
   bookId: string,
   chapterNumber: number,
   rawText: string
-): Promise<{ paragraphCount: number; bannedTermsNote: string }> {
+): Promise<{ paragraphCount: number; kept: number; changed: number; bannedTermsNote: string; memoryNote: string }> {
   const supabase = getSupabaseClient();
   const { data: existing, error: fetchErr } = await supabase
     .from("manuscript_chapters")
-    .select("id, user_id")
+    .select("id, user_id, paragraphs")
     .eq("book_id", bookId)
     .eq("number", chapterNumber)
     .maybeSingle();
@@ -399,7 +399,12 @@ export async function editManuscriptChapterContent(
   if (!existing) throw new ManuscriptChapterNotFoundError(bookId, chapterNumber);
 
   const cleaned = await cleanTextForSave(existing.user_id as string, rawText);
-  const paragraphs = splitIntoChapterParagraphs(cleaned.text);
+  // Unchanged paragraphs keep their ids and inline comments.
+  const { paragraphs, kept, changed } = carryOverParagraphs(
+    (existing.paragraphs ?? []) as Record<string, unknown>[],
+    splitIntoChapterParagraphs(cleaned.text)
+  );
+  if (paragraphs.length === 0) throw new Error("The corrected chapter text is empty; nothing was changed.");
   const now = new Date().toISOString();
   const { error: updateErr } = await supabase
     .from("manuscript_chapters")
@@ -407,7 +412,33 @@ export async function editManuscriptChapterContent(
     .eq("id", existing.id);
   if (updateErr) throw new Error(`Failed to update chapter content: ${updateErr.message}`);
 
-  return { paragraphCount: paragraphs.length, bannedTermsNote: cleaned.note };
+  // Bring the AI's memory of this chapter up to date too (10 Dec: an edit used
+  // to leave manuscript_chunks stale, so reading the chapter back showed the
+  // old text and Hanami's retrieval kept quoting it). New chunks are written
+  // first and the old ones deleted after, so a failure keeps the old memory
+  // rather than leaving none; the edit itself is already saved either way.
+  let memoryNote = "";
+  try {
+    const { data: oldChunks, error: oldErr } = await supabase
+      .from("manuscript_chunks")
+      .select("id")
+      .eq("book_id", bookId)
+      .eq("chapter_number", chapterNumber);
+    if (oldErr) throw new Error(oldErr.message);
+    const text = paragraphs.map((p) => (typeof p.text === "string" ? p.text : "")).filter((t) => t.trim()).join("\n\n");
+    await ingestManuscriptText({ userId: existing.user_id as string, bookId, chapterNumber, rawText: text, startingSceneOrder: 1 });
+    const oldIds = (oldChunks ?? []).map((c) => c.id as string);
+    for (let k = 0; k < oldIds.length; k += 100) {
+      const { error: delErr } = await supabase.from("manuscript_chunks").delete().in("id", oldIds.slice(k, k + 100));
+      if (delErr) throw new Error(delErr.message);
+    }
+    await supabase.from("manuscript_chapters").update({ synced_to_memory_at: new Date().toISOString() }).eq("id", existing.id);
+    memoryNote = "The AI's memory of this chapter was updated to the new text.";
+  } catch (err) {
+    memoryNote = `WARNING: the chapter was saved, but updating the AI's memory of it failed (${err instanceof Error ? err.message : String(err)}); the app's "sync to memory" action will retry it.`;
+  }
+
+  return { paragraphCount: paragraphs.length, kept, changed, bannedTermsNote: cleaned.note, memoryNote };
 }
 
 // DELETE /api/v1/manuscript/chapters/:id — deletes this chapter's editor

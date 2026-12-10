@@ -554,7 +554,7 @@ export function registerWordArchitectTools(server: McpServer): void {
     {
       title: "Get Manuscript Chapter",
       description:
-        "Fetch every stored chunk of a specific chapter, in order, concatenated into the full chapter text, plus that chapter's editor title (manuscript_chapters.title, null if this chapter has no editor row yet). Use this when you need literal chapter content rather than a similarity-matched excerpt — e.g. to verify exactly how a scene played out.",
+        "Fetch the full current text of a specific chapter: the editor's saved text (which includes the author's own edits in the app and any edit_manuscript_chapter), or, for a chapter that only exists in memory, its stored chunks in order; plus that chapter's editor title (manuscript_chapters.title, null if this chapter has no editor row yet). Use this when you need literal chapter content rather than a similarity-matched excerpt — e.g. to verify exactly how a scene played out.",
       inputSchema: {
         bookId: z.string().describe("The book's ID"),
         chapterNumber: z.number().int().describe("The chapter number"),
@@ -1957,18 +1957,24 @@ export function registerWordArchitectTools(server: McpServer): void {
     {
       title: "Edit Manuscript Chapter",
       description:
-        "Replaces (not appends) an already-saved chapter's editor content (manuscript_chapters.paragraphs) with corrected full text — the counterpart to save_manuscript_scene's append-only behavior, for fixing something already saved (a typo, a dropped clause, a factual correction) rather than adding a new scene. Fetch the chapter's current text with get_manuscript_chapter first, make your correction, and send back the COMPLETE corrected chapter text here, not just the changed portion — this replaces every paragraph. Does NOT touch manuscript_chunks (Deep Past retrieval memory); the correction stays stale there until the writer syncs via the app's existing sync-to-memory action, the same as any other editor edit. Fails if no chapter row exists yet for this bookId+chapterNumber — use save_manuscript_scene to create one first. Regenerates every paragraph object from scratch, so any existing inline comment threads on this chapter are not preserved across the edit. Only call this once the writer has actively confirmed the correction, never speculatively.",
+        "Edits a chapter that is already saved: replaces its text with the corrected full text (not appends; save_manuscript_scene would add a duplicate). Use it for any change to a saved chapter: a typo, a dropped clause, a rewritten paragraph, the author's comments applied. First get_manuscript_chapter for the current text (it reads the editor, so the author's own app edits are included), make the change, show the author what changed, and send the COMPLETE chapter here with authorWords: their go, quoted. Unchanged paragraphs keep their ids and comment threads; banned terms are fixed on the way in; the AI's memory of the chapter (retrieval) is updated in the same call. Fails if the chapter has never been saved (use save_manuscript_scene for that).",
       inputSchema: {
         bookId: z.string().describe("The book's ID"),
         chapterNumber: z.number().int().describe("Chapter number to edit — must already have a manuscript_chapters row"),
         rawText: z.string().describe("The COMPLETE corrected chapter text, replacing everything currently saved for this chapter"),
+        authorWords: z.string().describe("The author's go for this edit, quoted exactly"),
       },
     },
-    async ({ bookId, chapterNumber, rawText }) => {
+    async ({ bookId, chapterNumber, rawText, authorWords }) => {
       try {
+        if (!authorWords.trim()) return errorResult("authorWords is required: the author's go for this edit, quoted. A saved chapter changes only on their word.");
         const result = await editManuscriptChapterContent(bookId, chapterNumber, rawText);
         return textResult(
-          [`Replaced chapter ${chapterNumber}'s editor content with ${result.paragraphCount} paragraph(s).`, result.bannedTermsNote ? `[${result.bannedTermsNote}] Tell the author what was changed.` : ""].filter(Boolean).join("\n\n")
+          [
+            `Chapter ${chapterNumber} edited on the author's word ("${authorWords.trim()}"): ${result.paragraphCount} paragraph(s), ${result.changed} changed or new, ${result.kept} unchanged (their comments kept).`,
+            result.memoryNote,
+            result.bannedTermsNote ? `[${result.bannedTermsNote}] Tell the author what was changed.` : "",
+          ].filter(Boolean).join("\n\n")
         );
       } catch (err) {
         if (err instanceof ManuscriptChapterNotFoundError) return errorResult(err.message);

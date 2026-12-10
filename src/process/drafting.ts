@@ -11,7 +11,7 @@
 // here: they are data in book_rulings, shown to every reviewer.
 // Bump PROCESS_VERSION whenever any of this changes.
 
-export const PROCESS_VERSION = "2026-12-09.3";
+export const PROCESS_VERSION = "2026-12-10.1";
 
 export interface ProcessStep {
   n: number;
@@ -230,7 +230,8 @@ export const CRAFT_RULES: string[] = [
 ];
 
 export const SAVING_RULES: string[] = [
-  "Slot check: get_manuscript_chapter returns no content for the chapter before saving.",
+  "Slot check: get_manuscript_chapter returns no content for the chapter before saving a NEW chapter.",
+  "Editing a chapter that is already saved is allowed and normal: get_manuscript_chapter for the current text (it includes the author's own edits in the app), make the change, show the author exactly what changes, and on their go call edit_manuscript_chapter with the COMPLETE chapter and their words quoted. Never use save_manuscript_scene on a saved chapter: it appends, so the chapter would hold two copies.",
   "A specific title, never a generic one; the POV name on the first line; end with * * *.",
   "Save the author's edited text verbatim with save_manuscript_scene (skillReviewId of the final text).",
   "A pinned ledger note with the TIMING, the beats, the rulings made, the next step and carry-forward rules.",
@@ -240,6 +241,7 @@ export const SAVING_RULES: string[] = [
 // What changed since the PDF was written (26 Nov), so a session working from
 // an old copy is corrected.
 export const CORRECTIONS: string[] = [
+  "Since 10 Dec: Claude can edit saved chapters with edit_manuscript_chapter (full corrected text + the author's words). Unchanged paragraphs keep their comments, and the AI's memory of the chapter is updated in the same call. get_manuscript_chapter now reads the editor's text, so it shows the author's own app edits.",
   "Since 9 Dec (.3): the book's voice reaches Hanami as rules only, never the voice bible's example sentences (Hanami copied one, an elbow to the jaw, into a scene), and only the voice of the narrator named in the call. The anchor passage comes only from the book's own saved chapters (set_voice_anchor), never an audition. Beats need the scene's shape, at least 20 words of story.",
   "Hanami is Sao10K-L3.1-70B-Hanami-x1 on Infermatic (api.totalgpt.ai), called at temperature 1.3 with the provider's sampler preset (min_p 0.02, top_p 0.95, top_k 40, repetition penalty 1.05). The model name is not in the tool's response; it is fixed in the backend.",
   "generate_prose_direct requires bookId as well as userId. With bookId, the book's narration switch (POV + tense, when both are set on the book) is injected and the result is checked and corrected automatically.",

@@ -2282,8 +2282,10 @@ Read (safe to call freely):
   judgment, and can call this repeatedly with different phrasing rather
   than being limited to one shot the way the automatic pipeline is
 - `get_manuscript_chapter` — `{ bookId, chapterNumber }` — returns `{
-  title, text }`: literal chapter text (joined from `manuscript_chunks`,
-  for when a similarity-matched excerpt isn't enough) plus that chapter's
+  title, text }`: literal chapter text — since 10 Dec the editor's saved
+  paragraphs (`manuscript_chapters`, the source of truth, including the
+  author's own app edits), falling back to `manuscript_chunks` for a chapter
+  that only exists there — for when a similarity-matched excerpt isn't enough plus that chapter's
   editor title from `manuscript_chapters.title` (`null` if the chapter
   has no editor row yet) — lets a title be read back without re-parsing
   it out of the body text
@@ -2374,23 +2376,21 @@ canon, see Collaboration Learnings above):
   Takes an optional `chapterTitle`, used only if this call creates the
   chapter row (ignored if the chapter already exists) — see `/manuscript/
   save-scene` above
-- `edit_manuscript_chapter` — `{ bookId, chapterNumber, rawText }` —
-  REPLACES (not appends) an already-saved chapter's editor content with
-  corrected full text, via `editManuscriptChapterContent`
-  (`src/routes/manuscriptChapters.ts`) — the counterpart to
-  `save_manuscript_scene`'s append-only behavior, for fixing something
-  already saved (a typo, a dropped clause, a factual error) rather than
-  adding a new scene. Fetch the chapter's current text with
-  `get_manuscript_chapter` first, then send back the COMPLETE corrected
-  text, not just the changed part. Fails if no `manuscript_chapters` row
-  exists yet for that `bookId`+`chapterNumber` (`save_manuscript_scene`
-  creates one; this never does). Does NOT touch `manuscript_chunks` —
-  same restraint the editor's own autosave already exercises — so the
-  correction goes stale in Deep Past retrieval memory until the writer
-  explicitly syncs via the app's existing sync-to-memory action.
-  Regenerates every paragraph object from scratch, so any existing
-  inline comment threads on that chapter aren't preserved across the
-  edit — a known limitation of a full-text replace, not a bug
+- `edit_manuscript_chapter` — `{ bookId, chapterNumber, rawText,
+  authorWords }` — edits an already-saved chapter: REPLACES (not appends) its
+  editor content with corrected full text, via `editManuscriptChapterContent`
+  (`src/routes/manuscriptChapters.ts`), the counterpart to
+  `save_manuscript_scene`'s append-only behavior. `authorWords` (the author's
+  go, quoted) is required. Since 10 Dec (author: "Claude can't edit a chapter
+  already saved ... It should be able to do that"): unchanged paragraphs keep
+  their ids and inline comments (`carryOverParagraphs`), banned terms are
+  fixed on the way in, and the chapter's `manuscript_chunks` are rebuilt in
+  the same call (new chunks written first, old ones deleted after, so a
+  failure keeps the old memory and is reported as a WARNING). Before this the
+  edit left the chunks stale, `get_manuscript_chapter` (which read the chunks)
+  showed the OLD text after an edit, and the process module never mentioned
+  the tool, so sessions concluded they could not edit. Fails if no
+  `manuscript_chapters` row exists yet (`save_manuscript_scene` creates one)
 - `update_agent_prompt` — `{ bookId, agentRole, stage, systemPrompt?,
   userPromptTemplate? }` — lets a writer iterate on a Planning Engine
   prompt conversationally (discuss it, land on wording, then have Claude

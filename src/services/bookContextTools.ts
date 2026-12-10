@@ -62,14 +62,24 @@ export async function getManuscriptChapterText(
       .eq("book_id", bookId)
       .eq("chapter_number", chapterNumber)
       .order("scene_order", { ascending: true }),
-    supabase.from("manuscript_chapters").select("title").eq("book_id", bookId).eq("number", chapterNumber).maybeSingle(),
+    supabase.from("manuscript_chapters").select("title, paragraphs").eq("book_id", bookId).eq("number", chapterNumber).maybeSingle(),
   ]);
+
+  if (chapterRes.error) throw new Error(`Failed to fetch chapter title: ${chapterRes.error.message}`);
+  // The editor's text is the source of truth (10 Dec): it holds the author's
+  // own edits in the app and every edit_manuscript_chapter, which the
+  // retrieval chunks may not reflect until the chapter is synced to memory.
+  // Chunks are the fallback for chapters that only ever lived there.
+  const editorText = ((chapterRes.data?.paragraphs ?? []) as { text?: string }[])
+    .map((p) => (typeof p.text === "string" ? p.text.trim() : ""))
+    .filter(Boolean)
+    .join("\n\n");
+  if (editorText) return { title: (chapterRes.data?.title as string | null) ?? null, text: editorText };
 
   if (chunksRes.error) throw new Error(`Failed to fetch chapter: ${chunksRes.error.message}`);
   if (!chunksRes.data || chunksRes.data.length === 0) {
     throw new Error(`No manuscript chunks found for chapter ${chapterNumber}`);
   }
-  if (chapterRes.error) throw new Error(`Failed to fetch chapter title: ${chapterRes.error.message}`);
 
   return {
     title: (chapterRes.data?.title as string | null) ?? null,

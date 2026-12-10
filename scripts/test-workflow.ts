@@ -1,3 +1,4 @@
+import { carryOverParagraphs } from "../src/lib/chapterParagraphs.js";
 import { styleForHanami, narratorHint } from "../src/services/bookStyle.js";
 import { applyRenames, findNames, renameBible, validateRenames } from "../src/services/characterRename.js";
 import { listLibrary, searchLibrary, verifyCitation } from "../src/services/styleLibrary.js";
@@ -557,6 +558,16 @@ async function main() {
     assert.doesNotMatch(s, /elbow|Corin|knife/);
     assert.match(styleForHanami(guide, null), /Corin/);
     assert.doesNotMatch(styleForHanami(guide, null), /Like this/);
+  });
+
+  await test("Edit: unchanged paragraphs keep their ids and comments", () => {
+    const old = [{ id: "p1", text: "First  line.", comments: [{ by: "author" }] }, { id: "p2", text: "Second line." }];
+    const r = carryOverParagraphs(old, [{ id: "n1", text: "First line." }, { id: "n2", text: "Second line, fixed." }, { id: "n3", text: "New end." }]);
+    assert.equal(r.kept, 1);
+    assert.equal(r.changed, 2);
+    assert.equal(r.paragraphs[0]!.id, "p1");
+    assert.deepEqual(r.paragraphs[0]!.comments, [{ by: "author" }]);
+    assert.equal(r.paragraphs[1]!.id, "n2");
   });
 
   console.log(`\n${passed} passed`);
